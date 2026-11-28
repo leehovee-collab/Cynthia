@@ -1,0 +1,75 @@
+{# One box on a form. "values" holds what's in the box now; "suggestions" adds a pick-list. #}
+{% macro field(f, values, suggestions=None) %}
+  {% set value = values.get(f.name, '') %}
+  <label for="f-{{ f.name }}">{{ f.label }}{% if not f.required %} <span class="optional">(optional)</span>{% endif %}</label>
+  {% if f.kind == 'textarea' %}
+    <textarea id="f-{{ f.name }}" name="{{ f.name }}" rows="3" maxlength="{{ f.max_len }}">{{ value }}</textarea>
+  {% elif f.kind == 'select' %}
+    <select id="f-{{ f.name }}" name="{{ f.name }}" {{ 'required' if f.required }}>
+      <option value="">Choose…</option>
+      {% for key, text in f.choices.items() %}
+        <option value="{{ key }}" {{ 'selected' if value == key }}>{{ text }}</option>
+      {% endfor %}
+    </select>
+  {% elif f.kind == 'date' %}
+    <input type="date" id="f-{{ f.name }}" name="{{ f.name }}" value="{{ value }}" {{ 'required' if f.required }}>
+  {% elif f.kind in ('number', 'money') %}
+    <input type="text" inputmode="decimal" id="f-{{ f.name }}" name="{{ f.name }}" value="{{ value }}"
+           {{ 'required' if f.required }} autocomplete="off">
+  {% else %}
+    {% set options = suggestions or f.suggestions %}
+    <input type="text" id="f-{{ f.name }}" name="{{ f.name }}" value="{{ value }}" maxlength="{{ f.max_len }}"
+           {{ 'required' if f.required }} {% if options %}list="list-{{ f.name }}" autocomplete="off"{% endif %}>
+    {% if options %}
+      <datalist id="list-{{ f.name }}">{% for option in options %}<option value="{{ option }}">{% endfor %}</datalist>
+    {% endif %}
+  {% endif %}
+  {% if f.hint %}<p class="hint">{{ f.hint }}</p>{% endif %}
+{% endmacro %}
+
+{% macro errors_box(errors) %}
+  {% if errors %}
+    <div class="card errors" role="alert">{% for error in errors %}<p>{{ error }}</p>{% endfor %}</div>
+  {% endif %}
+{% endmacro %}
+
+{# The list of changes to one record, oldest first. #}
+{% macro history_list(entries) %}
+  <h2>Edit history</h2>
+  <section class="card">
+    {% for e in entries %}
+      <div class="history-entry">
+        <p><strong>{{ e.action|capitalize }}</strong> <span class="hint">{{ e.changed_at|when }}</span></p>
+        {% if e.changes %}
+          <ul class="changes">
+            {% for label, change in e.changes.items() %}
+              {% if change is sequence and change is not string and change|length == 2 %}
+                <li>{{ label }}: <s>{{ change[0] or '(blank)' }}</s> → <strong>{{ change[1] or '(blank)' }}</strong></li>
+              {% else %}
+                <li>{{ label }}: {{ change }}</li>
+              {% endif %}
+            {% endfor %}
+          </ul>
+        {% endif %}
+      </div>
+    {% else %}
+      <p>No history yet.</p>
+    {% endfor %}
+    <p class="hint">Every record keeps the real time it was entered. Changes are listed here and can't be removed.</p>
+  </section>
+{% endmacro %}
+
+{% macro stock_badges(p) %}
+  {% if p.removed %}<span class="badge badge-cancelled">Removed</span>
+  {% elif p.used_up %}<span class="badge badge-no">Used up</span>
+  {% else %}
+    {% if p.out_of_date %}<span class="badge badge-warn">Out of date</span>
+    {% elif p.use_soon %}<span class="badge badge-soon">{{ p.date_label }} {{ 'today' if p.days_left == 0 else 'in ' ~ p.days_left ~ ' day' ~ ('' if p.days_left == 1 else 's') }}</span>
+    {% endif %}
+    {% if p.low %}<span class="badge badge-soon">Running low</span>{% endif %}
+  {% endif %}
+{% endmacro %}
+
+{% macro stock_bar(p) %}
+  <div class="stock-bar" role="img" aria-label="{{ p.percent_left }}% left"><span style="width: {{ p.percent_left }}%"></span></div>
+{% endmacro %}

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Business{% endblock %}
+{% block content %}
+{# Each link: page, label, and the start of the page names that count as "in" that section. #}
+{% set nav = [
+    ('admin', 'Orders', 'admin'),
+    ('biz.dashboard', 'Business', 'biz.dashboard'),
+    ('biz.purchases', 'Ingredients', 'biz.purchase'),
+    ('biz.suppliers', 'Suppliers', 'biz.supplier'),
+    ('biz.history', 'Edit history', 'biz.history'),
+] %}
+<nav class="biz-nav">
+  {% for endpoint, label, prefix in nav %}
+    <a href="{{ url_for(endpoint) }}" class="{{ 'is-current' if request.endpoint and request.endpoint.startswith(prefix) }}">{{ label }}</a>
+  {% endfor %}
+</nav>
+
+{% for message in get_flashed_messages() %}
+  <div class="card flash" role="status"><p>{{ message }}</p></div>
+{% endfor %}
+
+{% block body %}{% endblock %}
+{% endblock %}

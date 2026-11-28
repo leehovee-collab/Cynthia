@@ -1,0 +1,39 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import stock_badges, stock_bar %}
+{% block title %}Ingredients{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Ingredient purchases</h1>
+</section>
+<a class="button" href="{{ url_for('biz.purchase_form') }}">+ Log a purchase</a>
+
+<form method="get" class="search">
+  <input type="hidden" name="show" value="{{ show }}">
+  <input type="search" name="q" value="{{ search }}" placeholder="Search product, supplier, lot code…" aria-label="Search">
+</form>
+<nav class="tabs">
+  {% for key, label in [('stock', 'In stock'), ('used', 'Used up'), ('all', 'All'), ('removed', 'Removed')] %}
+    <a href="{{ url_for('biz.purchases', show=key, q=search or None) }}" class="{{ 'is-current' if show == key }}">{{ label }}</a>
+  {% endfor %}
+</nav>
+
+{% for p in purchases %}
+  <a class="card record {{ 'is-cancelled' if p.removed or p.used_up }}" href="{{ url_for('biz.purchase_detail', purchase_id=p.id) }}">
+    <div class="order-head"><strong>{{ p.ref }}</strong><span>{{ p.total_pence|money }}</span></div>
+    <p><strong>{{ p.product }}</strong>{% if p.brand %} · {{ p.brand }}{% endif %}</p>
+    <p class="badges">{{ stock_badges(p) }}</p>
+    <p class="hint">{{ p.supplier_name }} · bought {{ p.bought_on|day }} · {{ p.date_label|lower }} {{ p.expiry_date|day }} · {{ p.storage }}</p>
+    {% if not p.removed %}
+      {{ stock_bar(p) }}
+      <p class="hint">{{ p.remaining|qty(p.unit) }} left of {{ p.total_qty|qty(p.unit) }}</p>
+    {% endif %}
+  </a>
+{% else %}
+  <section class="card"><p>{{ 'Nothing matches that search.' if search else 'Nothing here yet.' }}</p></section>
+{% endfor %}
+
+<p class="downloads">
+  Download: <a href="{{ url_for('biz.purchases_csv') }}">purchases (CSV)</a> ·
+  <a href="{{ url_for('biz.stock_movements_csv') }}">stock taken out (CSV)</a>
+</p>
+{% endblock %}

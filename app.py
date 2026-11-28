@@ -898,6 +898,22 @@ def admin_update(order_id, action):
 
 
 # ----------------------------------------------------------------------------
+# Business section (food safety records, costing and profit) - see business.py
+# ----------------------------------------------------------------------------
+
+from business import init_business  # noqa: E402  (needs the helpers above)
+
+init_business(
+    app,
+    db_path=DB_PATH,
+    connect_db=connect_db,
+    get_db=get_db,
+    is_admin=is_admin,
+    now_uk=now_uk,
+)
+
+
+# ----------------------------------------------------------------------------
 # Weekly bake sheet timer
 # ----------------------------------------------------------------------------
 

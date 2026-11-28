@@ -64,6 +64,11 @@
 
 {% block content %}
 
+<nav class="biz-nav">
+  <a href="{{ url_for('admin') }}" class="is-current">Orders</a>
+  <a href="{{ url_for('biz.dashboard') }}">Business</a>
+</nav>
+
 <section class="intro">
   <h1>{{ 'This week' if is_this_week else 'Week of ' ~ week_start|nice_date }}</h1>
   <p>Collection and delivery {{ collection|nice_date }}</p>

@@ -1,0 +1,101 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import history_list, stock_badges, stock_bar %}
+{% block title %}{{ p.ref }}{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>{{ p.ref }} · {{ p.product }}</h1>
+  <p class="badges">{{ stock_badges(p) }}</p>
+</section>
+
+{% if p.out_of_date %}
+  <section class="card warn"><p><strong>This is past its {{ p.date_label|lower }} date.</strong> Don't use it. Throw it away and take it out of stock below.</p></section>
+{% endif %}
+
+<section class="card">
+  {% if not p.removed %}
+    {{ stock_bar(p) }}
+    <p><strong>{{ p.remaining|qty(p.unit) }}</strong> left of {{ p.total_qty|qty(p.unit) }} ({{ p.percent_left }}%)</p>
+  {% endif %}
+  <dl class="details">
+    <dt>Bought</dt><dd>{{ p.bought_on|day }}</dd>
+    <dt>Supplier</dt><dd>{{ p.supplier_name }}</dd>
+    {% if p.brand %}<dt>Brand</dt><dd>{{ p.brand }}</dd>{% endif %}
+    <dt>Amount</dt><dd>{{ p.packs|qty }} × {{ p.pack_size|qty(p.unit) }} = {{ p.total_qty|qty(p.unit) }}</dd>
+    <dt>Price paid</dt><dd>{{ p.total_pence|money }}</dd>
+    <dt>Cost</dt><dd>{{ p.unit_cost_text }}</dd>
+    <dt>{{ p.date_label }}</dt><dd>{{ p.expiry_date|day }}</dd>
+    <dt>Lot code</dt><dd>{{ p.lot_code or '–' }}</dd>
+    <dt>Stored</dt><dd>{{ p.storage }}</dd>
+    <dt>Receipt</dt><dd>{{ p.receipt_ref or '–' }}</dd>
+    {% if p.notes %}<dt>Notes</dt><dd>{{ p.notes }}</dd>{% endif %}
+    <dt>Entered</dt><dd>{{ p.entered_at|when }}</dd>
+  </dl>
+  {% if document %}
+    <p><a href="{{ url_for('biz.document_file', doc_id=document.id) }}" target="_blank" rel="noopener">View receipt photo</a> ·
+       <a href="{{ url_for('biz.document_file', doc_id=document.id, download=1) }}">download</a></p>
+  {% endif %}
+  <div class="actions two">
+    <a class="button small outline" href="{{ url_for('biz.purchase_form', purchase_id=p.id) }}">Edit</a>
+    <a class="button small outline" href="{{ url_for('biz.purchase_form', copy=p.id) }}">Bought again</a>
+  </div>
+</section>
+
+{% if not p.removed %}
+  <h2>Take out of stock</h2>
+  <section class="card">
+    <p class="hint">Baking batches will take stock out by themselves. Use this for anything thrown away, used another way, or to correct the count.</p>
+    {% if not p.used_up %}
+      <form method="post" action="{{ url_for('biz.purchase_stock', purchase_id=p.id) }}">
+        <input type="hidden" name="direction" value="out">
+        <label for="amount">How much ({{ p.unit }})</label>
+        <input type="text" inputmode="decimal" id="amount" name="amount" autocomplete="off">
+        <label for="reason">Why</label>
+        <select id="reason" name="reason" required>
+          <option value="">Choose…</option>
+          {% for r in reasons %}<option {{ 'selected' if p.out_of_date and loop.first }}>{{ r }}</option>{% endfor %}
+        </select>
+        <div class="actions two">
+          <button type="submit" class="button small">Take out</button>
+          <button type="submit" class="button small outline" name="all" value="1"
+                  onclick="return confirm('Take out everything that is left ({{ p.remaining|qty(p.unit) }})?')">Take out all that's left</button>
+        </div>
+      </form>
+    {% endif %}
+    {% if p.used > 0 %}
+      <details>
+        <summary>Took out too much? Put some back</summary>
+        <form method="post" action="{{ url_for('biz.purchase_stock', purchase_id=p.id) }}">
+          <input type="hidden" name="direction" value="back">
+          <input type="hidden" name="reason" value="Stock count correction">
+          <label for="back-amount">How much to put back ({{ p.unit }})</label>
+          <input type="text" inputmode="decimal" id="back-amount" name="amount" autocomplete="off">
+          <button type="submit" class="button small outline">Put back</button>
+        </form>
+      </details>
+    {% endif %}
+  </section>
+{% endif %}
+
+<h2>Stock taken out</h2>
+<section class="card">
+  <ul class="lines">
+    {% for m in movements %}
+      <li>
+        <span>{{ m.reason }}{% if m.batch_id %} · batch B-{{ '%03d'|format(m.batch_id) }}{% endif %}<small>{{ m.entered_at|when }}</small></span>
+        <span>{{ '−' if m.amount > 0 else '+' }}{{ (m.amount|abs)|qty(p.unit) }}</span>
+      </li>
+    {% else %}
+      <li><span>None yet.</span></li>
+    {% endfor %}
+  </ul>
+</section>
+
+{{ history_list(history) }}
+
+{% if not p.batch_uses or p.removed %}
+  <form method="post" action="{{ url_for('biz.purchase_remove', purchase_id=p.id) }}" class="logout"
+        onsubmit="return confirm('{{ 'Restore' if p.removed else 'Remove' }} {{ p.ref }}? It stays in the edit history either way.')">
+    <button type="submit" class="button small {{ 'outline' if p.removed else 'danger outline' }}">{{ 'Restore' if p.removed else 'Remove (entered by mistake)' }}</button>
+  </form>
+{% endif %}
+{% endblock %}

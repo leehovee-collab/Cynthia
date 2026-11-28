@@ -1,0 +1,32 @@
+{% extends "business/layout.html" %}
+{% block title %}Suppliers{% endblock %}
+{% block body %}
+<section class="intro"><h1>Suppliers</h1></section>
+<a class="button" href="{{ url_for('biz.supplier_form') }}">+ Add a supplier</a>
+
+{% for s in suppliers %}
+  <section class="card record {{ 'is-cancelled' if s.removed }}">
+    <div class="order-head"><strong>{{ s.name }}</strong><span class="hint">{{ supplier_ref(s.id) }}</span></div>
+    {% if s.removed %}<p class="badges"><span class="badge badge-cancelled">Removed</span></p>{% endif %}
+    {% if s.address %}
+      <p>{% if s.address.startswith('http') or s.address.startswith('www.') %}
+        <a href="{{ s.address if s.address.startswith('http') else 'https://' ~ s.address }}" target="_blank" rel="noopener">{{ s.address }}</a>
+      {% else %}{{ s.address }}{% endif %}</p>
+    {% endif %}
+    {% if s.phone %}<p><a href="tel:{{ s.phone }}">{{ s.phone }}</a></p>{% endif %}
+    {% if s.notes %}<p class="notes">{{ s.notes }}</p>{% endif %}
+    <p class="hint">{{ s.purchases }} purchase{{ '' if s.purchases == 1 else 's' }} · added {{ s.entered_at|when }}</p>
+    <div class="actions two">
+      <a class="button small outline" href="{{ url_for('biz.supplier_form', supplier_id=s.id) }}">Edit</a>
+      <form method="post" action="{{ url_for('biz.supplier_remove', supplier_id=s.id) }}"
+            onsubmit="return confirm('{{ 'Restore' if s.removed else 'Remove' }} this supplier?')">
+        <button type="submit" class="button small {{ 'outline' if s.removed else 'danger outline' }}">{{ 'Restore' if s.removed else 'Remove' }}</button>
+      </form>
+    </div>
+  </section>
+{% else %}
+  <section class="card"><p>No suppliers yet. They're also added when you log a purchase.</p></section>
+{% endfor %}
+
+<p class="downloads">Download: <a href="{{ url_for('biz.suppliers_csv') }}">suppliers (CSV)</a></p>
+{% endblock %}

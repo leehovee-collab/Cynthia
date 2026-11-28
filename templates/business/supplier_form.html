@@ -1,0 +1,18 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import field, errors_box, history_list %}
+{% block title %}{{ 'Edit supplier' if row else 'Add a supplier' }}{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>{{ row.name if row else 'Add a supplier' }}</h1>
+  {% if row %}<p class="hint">{{ supplier_ref(row.id) }} · added {{ row.entered_at|when }}</p>{% endif %}
+</section>
+{{ errors_box(errors) }}
+<form method="post">
+  <section class="card">
+    {% for f in fields %}{{ field(f, values) }}{% endfor %}
+  </section>
+  <button type="submit" class="button">{{ 'Save changes' if row else 'Add supplier' }}</button>
+</form>
+<p class="hint centre"><a href="{{ url_for('biz.suppliers') }}">Cancel</a></p>
+{% if row %}{{ history_list(history) }}{% endif %}
+{% endblock %}

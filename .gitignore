@@ -10,3 +10,7 @@ orders.db
 venv/
 __pycache__/
 *.pyc
+
+# Uploaded business documents and database backups
+documents/
+*.bak

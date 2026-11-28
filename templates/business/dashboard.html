@@ -1,0 +1,57 @@
+{% extends "business/layout.html" %}
+{% block title %}Business{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Business</h1>
+  <p>Food safety records, costs and profit.</p>
+</section>
+
+{% set w = warnings %}
+<h2>Things to check</h2>
+{% if not (w.out_of_date or w.use_soon or w.low) %}
+  <section class="card ok"><p>All good - nothing needs checking right now.</p></section>
+{% endif %}
+{% if w.out_of_date %}
+  <section class="card warn">
+    <h3>Out of date ({{ w.out_of_date|length }})</h3>
+    <p class="hint">Don't use these. Throw them away, then open each one and use “Take out of stock”.</p>
+    <ul class="link-list">
+      {% for p in w.out_of_date %}
+        <li><a href="{{ url_for('biz.purchase_detail', purchase_id=p.id) }}">{{ p.ref }} · {{ p.product }}</a>
+          <span>{{ p.date_label }} {{ p.expiry_date|day }} · {{ p.remaining|qty(p.unit) }} left</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+{% if w.use_soon %}
+  <section class="card soon">
+    <h3>Use soon ({{ w.use_soon|length }})</h3>
+    <ul class="link-list">
+      {% for p in w.use_soon %}
+        <li><a href="{{ url_for('biz.purchase_detail', purchase_id=p.id) }}">{{ p.ref }} · {{ p.product }}</a>
+          <span>{{ p.date_label }} {{ p.expiry_date|day }} · {{ p.remaining|qty(p.unit) }} left</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+{% if w.low %}
+  <section class="card soon">
+    <h3>Running low ({{ w.low|length }})</h3>
+    <p class="hint">{{ low_percent|round|int }}% or less left of the last amount you bought.</p>
+    <ul class="link-list">
+      {% for item in w.low %}
+        <li><a href="{{ url_for('biz.purchase_form', copy=item.latest.id) }}">{{ item.product }}</a>
+          <span>{{ item.left|qty(item.unit) }} left · tap to log a new purchase</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+
+<h2>Records</h2>
+<div class="tiles">
+  <a class="tile" href="{{ url_for('biz.purchase_form') }}"><strong>+ Log a purchase</strong><span>Ingredients you've bought</span></a>
+  <a class="tile" href="{{ url_for('biz.purchases') }}"><strong>Ingredients</strong><span>Stock, dates and costs</span></a>
+  <a class="tile" href="{{ url_for('biz.suppliers') }}"><strong>Suppliers</strong><span>Where you buy from</span></a>
+  <a class="tile" href="{{ url_for('biz.history') }}"><strong>Edit history</strong><span>Every change, with times</span></a>
+</div>
+{% endblock %}
