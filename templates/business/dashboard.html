@@ -13,8 +13,42 @@
 </div>
 
 <h2>Things to check</h2>
-{% if not (w.out_of_date or w.use_soon or w.low or margins.below or margins.uncosted or split_problem) %}
+{% if not (w.out_of_date or w.use_soon or w.low or margins.below or margins.uncosted or split_problem or missing_allergens or warm or expiring) %}
   <section class="card ok"><p>All good - nothing needs checking right now.</p></section>
+{% endif %}
+{% if expiring %}
+  <section class="card warn">
+    <h3>Documents expiring ({{ expiring|length }})</h3>
+    <p class="hint">Expired, or running out in the next {{ expiry_days }} days. Renew them, then add the new one to Documents.</p>
+    <ul class="link-list">
+      {% for d in expiring %}
+        <li><a href="{{ url_for('biz.document_detail', doc_id=d.id) }}">{{ d.title }}</a>
+          <span>{{ d.category }} · {% if d.expired %}<strong>expired {{ d.expiry_date|day }}</strong>{% else %}expires {{ d.expiry_date|day }} (in {{ d.days_to_expiry }} day{{ '' if d.days_to_expiry == 1 else 's' }}){% endif %}</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+{% if warm %}
+  <section class="card warn">
+    <h3>Too warm ({{ warm|length }})</h3>
+    <p class="hint">The latest check was above {{ '%g'|format(fridge_max) }}°C for a fridge or {{ '%g'|format(freezer_max) }}°C for a freezer.
+      Check it again and log the new reading.</p>
+    <ul class="link-list">
+      {% for a in warm %}
+        <li><a href="{{ url_for('biz.temperatures') }}">{{ a.name }}: {{ '%g'|format(a.latest.temperature) }}°C</a>
+          <span>{{ a.latest.entered_at|when }}{% if a.latest.action %} · {{ a.latest.action }}{% endif %}</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+{% if missing_allergens %}
+  <section class="card warn">
+    <h3>Allergens not set ({{ missing_allergens|length }})</h3>
+    <p class="hint">Customers are told to ask about allergens for these until you tick them.</p>
+    <ul class="link-list">
+      {% for p in missing_allergens %}<li><a href="{{ url_for('biz.allergens') }}">{{ p.name }}</a></li>{% endfor %}
+    </ul>
+  </section>
 {% endif %}
 {% if split_problem %}
   <section class="card warn">
@@ -82,6 +116,14 @@
   </section>
 {% endif %}
 
+<h2>Daily checks</h2>
+<div class="tiles">
+  <a class="tile" href="{{ url_for('biz.temperatures') }}"><strong>+ Fridge / freezer check</strong>
+    <span>{{ 'Last: ' ~ last_temperature.entered_at|when if last_temperature else 'None logged yet' }}</span></a>
+  <a class="tile" href="{{ url_for('biz.cleaning') }}"><strong>+ Cleaning</strong>
+    <span>{{ 'Last: ' ~ last_cleaning.entered_at|when if last_cleaning else 'None logged yet' }}</span></a>
+</div>
+
 <h2>Records</h2>
 <div class="tiles">
   <a class="tile" href="{{ url_for('biz.purchase_form') }}"><strong>+ Log a purchase</strong><span>Ingredients you've bought</span></a>
@@ -92,6 +134,11 @@
   <a class="tile" href="{{ url_for('biz.suppliers') }}"><strong>Suppliers</strong><span>Where you buy from</span></a>
   <a class="tile" href="{{ url_for('biz.cost_form') }}"><strong>+ Log a cost</strong><span>Boxes, equipment, card fees</span></a>
   <a class="tile" href="{{ url_for('biz.profit') }}"><strong>Profit</strong><span>Weekly and monthly</span></a>
+  <a class="tile" href="{{ url_for('biz.allergens') }}"><strong>Allergens</strong><span>Shown on the order form</span></a>
+  <a class="tile" href="{{ url_for('biz.document_new') }}"><strong>+ Add a document</strong><span>Photo, PDF or Word</span></a>
+  <a class="tile" href="{{ url_for('biz.documents') }}"><strong>Documents</strong><span>Certificates, insurance, letters</span></a>
+  <a class="tile" href="{{ url_for('biz.inspection_pack') }}"><strong>Inspection pack</strong><span>Download all records (zip)</span></a>
+  <a class="tile" href="{{ url_for('biz.download_everything') }}"><strong>Download everything</strong><span>Documents + records, as a backup</span></a>
   <a class="tile" href="{{ url_for('biz.recipes') }}"><strong>Recipes</strong><span>Cost per batch and item</span></a>
   <a class="tile" href="{{ url_for('biz.margins') }}"><strong>Margins</strong><span>Profit on every box</span></a>
   <a class="tile" href="{{ url_for('biz.settings') }}"><strong>Settings</strong><span>Packaging costs</span></a>

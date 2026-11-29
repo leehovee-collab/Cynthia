@@ -44,7 +44,10 @@
         <dt>Lot code</dt><dd>{{ p.lot_code or '–' }}</dd>
         <dt>{{ p.date_label }}</dt><dd>{{ p.expiry_date|day }}</dd>
         <dt>Stored</dt><dd>{{ p.storage }}</dd>
-        {% if p.document_id %}<dt>Receipt</dt><dd><a href="{{ url_for('biz.document_file', doc_id=p.document_id) }}" target="_blank" rel="noopener">view</a></dd>{% endif %}
+        {% for label, doc in p.documents %}
+          <dt>{{ label }}</dt><dd><a href="{{ url_for('biz.document_file', doc_id=doc.id) }}" target="_blank" rel="noopener">view {{ doc.kind_label|lower }}</a>
+            · <a href="{{ url_for('biz.document_detail', doc_id=doc.id) }}">{{ doc.ref }}</a></dd>
+        {% endfor %}
       </dl>
     </section>
   {% else %}

@@ -1,0 +1,36 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import field, errors_box %}
+{% block title %}Cleaning log{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Cleaning log</h1>
+  <p class="hint">Log it when you've done it: the time is recorded automatically.</p>
+</section>
+{{ errors_box(errors) }}
+
+{% if not show_removed %}
+  <form method="post">
+    <section class="card">
+      {% for f in fields %}{{ field(f, values) }}{% endfor %}
+      <button type="submit" class="button">Save - cleaned just now</button>
+    </section>
+  </form>
+{% endif %}
+
+<nav class="tabs">
+  <a href="{{ url_for('biz.cleaning') }}" class="{{ 'is-current' if not show_removed }}">Log</a>
+  <a href="{{ url_for('biz.cleaning', show='removed') }}" class="{{ 'is-current' if show_removed }}">Removed</a>
+</nav>
+
+{% for e in entries %}
+  <a class="card record {{ 'is-cancelled' if e.removed }}" id="entry-{{ e.id }}" href="{{ url_for('biz.cleaning_edit', entry_id=e.id) }}">
+    <div class="order-head"><strong>{{ e.task }}</strong><span class="hint">{{ e.entered_at|when }}</span></div>
+    {% if e.method %}<p>{{ e.method }}</p>{% endif %}
+    <p class="hint">{{ 'By ' ~ e.done_by if e.done_by }}{% if e.notes %}{{ ' · ' if e.done_by }}{{ e.notes }}{% endif %}</p>
+  </a>
+{% else %}
+  <section class="card"><p>Nothing logged yet.</p></section>
+{% endfor %}
+
+<p class="downloads">Download: <a href="{{ url_for('biz.cleaning_csv') }}">cleaning log (CSV)</a></p>
+{% endblock %}

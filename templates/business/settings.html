@@ -41,9 +41,12 @@
     <dt>Target margin</dt><dd>{{ '%g'|format(target) }}%</dd>
     <dt>Low stock</dt><dd>{{ '%g'|format(low_percent) }}% left</dd>
     <dt>Use soon</dt><dd>{{ use_soon_days }} days before the date</dd>
+    <dt>Fridge</dt><dd>warn above {{ '%g'|format(fridge_max) }}°C</dd>
+    <dt>Freezer</dt><dd>warn above {{ '%g'|format(freezer_max) }}°C</dd>
+    <dt>Documents folder</dt><dd>{{ documents_path }}</dd>
     <dt>Profit split</dt><dd>{% if split %}{% for name, percent in split %}{{ name }} {{ '%g'|format(percent) }}%{{ ', ' if not loop.last }}{% endfor %}{% elif split_problem %}<span class="errors-inline">{{ split_problem }}</span>{% else %}Not set{% endif %}</dd>
   </dl>
-  <p class="hint">These are changed in the Railway variables (TARGET_MARGIN_PERCENT, LOW_STOCK_PERCENT and PROFIT_SPLIT), then the app restarts by itself.</p>
+  <p class="hint">These are changed in the Railway variables (TARGET_MARGIN_PERCENT, LOW_STOCK_PERCENT, FRIDGE_MAX_C, FREEZER_MAX_C and PROFIT_SPLIT), then the app restarts by itself.</p>
 </section>
 
 <p class="downloads">Download: <a href="{{ url_for('biz.packaging_csv') }}">packaging (CSV)</a></p>

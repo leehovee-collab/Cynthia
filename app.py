@@ -21,7 +21,7 @@ from flask import Flask, abort, flash, g, redirect, render_template, request, se
 load_dotenv()
 
 # =============================================================================
-#  SETTINGS - change products, prices, allergens, slots and the box cap here.
+#  SETTINGS - change products, prices, slots and the box cap here.
 #  Save the file and restart the app for changes to show.
 # =============================================================================
 
@@ -39,7 +39,7 @@ MAX_BOXES_PER_CHOICE = 5
 # "image" is optional: put a photo in the static/images folder and type its
 # file name here, e.g. "image": "classic-roll.jpg". Leave it as "" for none.
 # Prices are in pounds, one price per box size. THESE ARE PLACEHOLDERS.
-# Allergens are PLACEHOLDERS too - check them against your real ingredients.
+# Allergens are set on the Business > Allergens page, not here.
 # If you ever replace a product, give the new one a new "id" so old orders
 # aren't mixed up with it.
 PRODUCTS = [
@@ -49,7 +49,6 @@ PRODUCTS = [
         "kind": "roll",
         "image": "",
         "description": "Soft, fluffy rolls with cinnamon sugar and cream cheese frosting.",
-        "allergens": "Wheat (gluten), milk, egg",
         "prices": {4: 12.00, 6: 17.00, 12: 32.00},
     },
     {
@@ -58,7 +57,6 @@ PRODUCTS = [
         "kind": "traybake",
         "image": "",
         "description": "Soft vanilla traybake loaded with cookie pieces and a creamy topping.",
-        "allergens": "Wheat (gluten), milk, egg, soya",
         "prices": {4: 14.00, 6: 20.00, 12: 38.00},
     },
     {
@@ -67,7 +65,6 @@ PRODUCTS = [
         "kind": "cookie",
         "image": "",
         "description": "Thick, gooey New York style cookies loaded with chocolate chips.",
-        "allergens": "Wheat (gluten), milk, egg, soya",
         "prices": {4: 10.00, 6: 14.00, 12: 26.00},
     },
     {
@@ -76,7 +73,6 @@ PRODUCTS = [
         "kind": "traybake",
         "image": "",
         "description": "Rich, soft traybake squares topped with a thick layer of fudge.",
-        "allergens": "Wheat (gluten), milk, egg, soya",
         "prices": {4: 12.00, 6: 17.00, 12: 32.00},
     },
 ]
@@ -635,6 +631,7 @@ def render_order_page(errors=None, form=None):
         slots=COLLECTION_SLOTS,
         max_per_choice=MAX_BOXES_PER_CHOICE,
         allergen_note=ALLERGEN_NOTE,
+        allergen_text=allergen_texts(),
         collection=collection_date(week_start),
         next_open=next_week + timedelta(days=ORDERS_OPEN_DAY),
         next_collection=collection_date(next_week),
@@ -902,7 +899,7 @@ def admin_update(order_id, action):
 # Business section (food safety records, costing and profit) - see business.py
 # ----------------------------------------------------------------------------
 
-from business import init_business, order_batch_context  # noqa: E402  (needs the helpers above)
+from business import allergen_texts, init_business, order_batch_context  # noqa: E402  (needs the helpers above)
 
 init_business(
     app,

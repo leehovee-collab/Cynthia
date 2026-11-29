@@ -46,12 +46,26 @@
     {{ field(by_name.storage, values, suggestions.storage) }}
   </section>
 
+  {% for slot, docs, upload_name, link_name, help in [
+      ('Receipt', receipt_docs, 'receipt_photo', 'receipt_link', 'One receipt for lots of ingredients? Add it once in Documents, then pick it here for each.'),
+      ('Label', label_docs, 'label_photo', 'label_link', 'A photo of the label shows the ingredients, allergens and lot code.')] %}
+    <section class="card">
+      <h3>{{ slot }} <span class="optional">(optional)</span></h3>
+      {% if slot == 'Receipt' %}{{ field(by_name.receipt_ref, values) }}{% endif %}
+      <label for="f-{{ link_name }}">{{ slot }} already in Documents</label>
+      <select id="f-{{ link_name }}" name="{{ link_name }}">
+        <option value="">None</option>
+        {% for d in docs %}
+          <option value="{{ d.id }}" {{ 'selected' if values.get(link_name, '')|string == d.id|string }}>{{ d.ref }} · {{ d.title }} · {{ d.doc_date|day }}</option>
+        {% endfor %}
+      </select>
+      <label for="f-{{ upload_name }}">…or add a new photo or file</label>
+      <input type="file" id="f-{{ upload_name }}" name="{{ upload_name }}" accept="image/*,.heic,.heif,.pdf">
+      <p class="hint">{{ help }} A new file goes into Documents too. Up to 20 MB.</p>
+    </section>
+  {% endfor %}
+
   <section class="card">
-    <h3>Receipt</h3>
-    {{ field(by_name.receipt_ref, values) }}
-    <label for="f-receipt-photo">{{ 'Replace receipt photo' if row and row.document_id else 'Receipt photo' }} <span class="optional">(optional)</span></label>
-    <input type="file" id="f-receipt-photo" name="receipt_photo" accept="image/*,.heic,.heif,.pdf">
-    <p class="hint">Take a photo or choose one. Up to 20 MB.</p>
     {{ field(by_name.notes, values) }}
   </section>
 

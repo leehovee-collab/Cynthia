@@ -1,0 +1,25 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import field, errors_box, history_list %}
+{% block title %}Edit {{ title }}{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Edit {{ title }}</h1>
+  <p class="hint">Recorded {{ row.entered_at|when }}. That time can't be changed. Your changes will be kept in the edit history.</p>
+  {% if row.removed %}<p class="badges"><span class="badge badge-cancelled">Removed</span></p>{% endif %}
+</section>
+{{ errors_box(errors) }}
+<form method="post">
+  <section class="card">
+    {% for f in fields %}{{ field(f, values) }}{% endfor %}
+  </section>
+  <button type="submit" class="button">Save changes</button>
+</form>
+<p class="hint centre"><a href="{{ back }}">Cancel</a></p>
+
+{{ history_list(history) }}
+
+<form method="post" class="logout" onsubmit="return confirm('{{ 'Restore' if row.removed else 'Remove' }} this entry? It stays in the edit history either way.')">
+  <input type="hidden" name="remove" value="1">
+  <button type="submit" class="button small {{ 'outline' if row.removed else 'danger outline' }}">{{ 'Restore' if row.removed else 'Remove (entered by mistake)' }}</button>
+</form>
+{% endblock %}

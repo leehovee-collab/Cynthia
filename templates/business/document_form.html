@@ -1,0 +1,68 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import field, errors_box %}
+{% block title %}{{ 'Edit ' ~ row.ref if row else 'Add a document' }}{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>{{ 'Edit ' ~ row.ref if row else 'Add a document' }}</h1>
+  {% if row %}<p class="hint">Added {{ row.entered_at|when }}. Your changes will be kept in the edit history.</p>{% endif %}
+</section>
+{{ errors_box(errors) }}
+
+{% set by_name = {} %}
+{% for f in fields %}{% set _ = by_name.update({f.name: f}) %}{% endfor %}
+
+<form method="post" enctype="multipart/form-data">
+  {% if not row %}
+    <section class="card">
+      <h3>The document</h3>
+      <div class="upload-choice">
+        <label class="upload-button">
+          <input type="file" name="photo" accept="image/*" capture="environment" data-upload>
+          <span class="button">Take a photo</span>
+        </label>
+        <label class="upload-button">
+          <input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.heic,.heif,.doc,.docx,image/*,application/pdf" data-upload>
+          <span class="button outline">Choose a file</span>
+        </label>
+      </div>
+      <p class="hint" id="upload-chosen" aria-live="polite">PDF, photo (JPG, PNG, iPhone HEIC) or Word document, up to {{ limit_mb }} MB.</p>
+    </section>
+  {% endif %}
+
+  <section class="card">
+    {{ field(by_name.title, values) }}
+    {{ field(by_name.category, values) }}
+    {{ field(by_name.doc_date, values) }}
+    {{ field(by_name.expiry_date, values) }}
+    {{ field(by_name.notes, values) }}
+  </section>
+  <button type="submit" class="button">{{ 'Save changes' if row else 'Save document' }}</button>
+</form>
+<p class="hint centre"><a href="{{ url_for('biz.document_detail', doc_id=row.id) if row else url_for('biz.documents') }}">Cancel</a></p>
+
+<script>
+  // Shows which file was picked, warns if it's too big, and only sends one of the two boxes.
+  (function () {
+    var boxes = document.querySelectorAll('[data-upload]');
+    var note = document.getElementById('upload-chosen');
+    var title = document.getElementById('f-title');
+    var limit = {{ limit_mb }} * 1024 * 1024;
+    boxes.forEach(function (box) {
+      box.addEventListener('change', function () {
+        var file = box.files[0];
+        if (!file) return;
+        boxes.forEach(function (other) { if (other !== box) other.value = ''; });
+        if (file.size > limit) {
+          note.textContent = file.name + ' is too big (' + (file.size / 1048576).toFixed(1) + ' MB). The limit is {{ limit_mb }} MB.';
+          note.className = 'errors-inline';
+          box.value = '';
+          return;
+        }
+        note.className = 'hint';
+        note.textContent = 'Chosen: ' + file.name + ' (' + Math.max(1, Math.round(file.size / 1024)) + ' KB)';
+        if (title && !title.value && box.name === 'file') title.value = file.name.replace(/\.[^.]+$/, '');
+      });
+    });
+  })();
+</script>
+{% endblock %}

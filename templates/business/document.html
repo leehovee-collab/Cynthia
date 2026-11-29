@@ -1,0 +1,57 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import history_list %}
+{% block title %}{{ d.ref }}{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>{{ d.title }}</h1>
+  <p class="hint">{{ d.ref }} · {{ d.category }}</p>
+  <p class="badges">
+    {% if d.removed %}<span class="badge badge-cancelled">Deleted</span>
+    {% elif d.expired %}<span class="badge badge-warn">Expired {{ d.expiry_date|day }}</span>
+    {% elif d.expiring %}<span class="badge badge-soon">Expires in {{ d.days_to_expiry }} day{{ '' if d.days_to_expiry == 1 else 's' }}</span>{% endif %}
+  </p>
+</section>
+
+{% if d.removed %}
+  <section class="card"><p>This document was deleted. Its details are kept below and in the edit history, but the file is gone.</p></section>
+{% else %}
+  <section class="card">
+    {% if d.is_image %}
+      <a href="{{ url_for('biz.document_file', doc_id=d.id) }}" target="_blank" rel="noopener">
+        <img class="doc-preview" src="{{ url_for('biz.document_file', doc_id=d.id) }}" alt="{{ d.title }}"></a>
+    {% endif %}
+    <div class="actions two">
+      <a class="button small" href="{{ url_for('biz.document_file', doc_id=d.id) }}" target="_blank" rel="noopener">View</a>
+      <a class="button small outline" href="{{ url_for('biz.document_file', doc_id=d.id, download=1) }}">Download</a>
+    </div>
+    {% if d.extension in ('.heic', '.heif') %}<p class="hint">iPhone photos (HEIC) open on iPhones and Macs. On other devices, download it.</p>{% endif %}
+    {% if d.extension in ('.doc', '.docx') %}<p class="hint">Word documents download, then open in Word or Pages.</p>{% endif %}
+  </section>
+{% endif %}
+
+<section class="card">
+  <dl class="details">
+    <dt>Date</dt><dd>{{ d.doc_date|day if d.doc_date else '–' }}</dd>
+    <dt>Expires</dt><dd>{{ d.expiry_date|day if d.expiry_date else '–' }}</dd>
+    <dt>File</dt><dd>{{ d.original_name }} · {{ d.kind_label }}, {{ d.size_text }}</dd>
+    {% if d.notes %}<dt>Notes</dt><dd>{{ d.notes }}</dd>{% endif %}
+    <dt>Added</dt><dd>{{ d.entered_at|when }}</dd>
+    {% if links %}
+      <dt>Used by</dt><dd>{% for link, name in links %}<a href="{{ link }}">{{ name }}</a>{{ ', ' if not loop.last }}{% endfor %}</dd>
+    {% endif %}
+  </dl>
+  {% if not d.removed %}<a class="button small outline" href="{{ url_for('biz.document_edit', doc_id=d.id) }}">Edit details</a>{% endif %}
+</section>
+
+{{ history_list(history) }}
+
+{% if not d.removed %}
+  {% set message = 'Delete ' ~ d.ref ~ ' “' ~ d.title ~ '”? The file will be gone for good. Its details stay in the edit history.' ~
+                   ((' It will be taken off: ' ~ (links|map(attribute=1)|join(', ')) ~ '.') if links else '') %}
+  <form method="post" action="{{ url_for('biz.document_delete', doc_id=d.id) }}" class="logout"
+        onsubmit='return confirm({{ message|tojson }})'>
+    <button type="submit" class="button small danger outline">Delete document</button>
+  </form>
+{% endif %}
+<p class="hint centre"><a href="{{ url_for('biz.documents') }}">Back to documents</a></p>
+{% endblock %}

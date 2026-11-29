@@ -13,6 +13,10 @@
     </select>
   {% elif f.kind == 'date' %}
     <input type="date" id="{{ prefix }}{{ f.name }}" name="{{ f.name }}" value="{{ value }}" {{ 'required' if f.required }}>
+  {% elif f.kind == 'temperature' %}
+    {# type=number so phones show a keyboard with a minus sign, for freezer readings #}
+    <input type="number" step="0.1" min="-60" max="60" id="{{ prefix }}{{ f.name }}" name="{{ f.name }}" value="{{ value }}"
+           {{ 'required' if f.required }} autocomplete="off">
   {% elif f.kind in ('number', 'money', 'price') %}
     <input type="text" inputmode="decimal" id="{{ prefix }}{{ f.name }}" name="{{ f.name }}" value="{{ value }}"
            {{ 'required' if f.required }} autocomplete="off">

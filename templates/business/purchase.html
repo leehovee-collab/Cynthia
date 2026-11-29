@@ -30,10 +30,11 @@
     {% if p.notes %}<dt>Notes</dt><dd>{{ p.notes }}</dd>{% endif %}
     <dt>Entered</dt><dd>{{ p.entered_at|when }}</dd>
   </dl>
-  {% if document %}
-    <p><a href="{{ url_for('biz.document_file', doc_id=document.id) }}" target="_blank" rel="noopener">View receipt photo</a> ·
-       <a href="{{ url_for('biz.document_file', doc_id=document.id, download=1) }}">download</a></p>
-  {% endif %}
+  {% for label, doc in document %}
+    <p>{{ label }}: <a href="{{ url_for('biz.document_file', doc_id=doc.id) }}" target="_blank" rel="noopener">view {{ doc.kind_label|lower }}</a> ·
+       <a href="{{ url_for('biz.document_file', doc_id=doc.id, download=1) }}">download</a> ·
+       <a href="{{ url_for('biz.document_detail', doc_id=doc.id) }}">{{ doc.ref }}</a></p>
+  {% endfor %}
   <div class="actions two">
     <a class="button small outline" href="{{ url_for('biz.purchase_form', purchase_id=p.id) }}">Edit</a>
     <a class="button small outline" href="{{ url_for('biz.purchase_form', copy=p.id) }}">Bought again</a>

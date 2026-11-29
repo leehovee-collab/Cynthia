@@ -1,0 +1,89 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import field, errors_box %}
+{% block title %}Fridge and freezer checks{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Fridge and freezer checks</h1>
+  <p class="hint">Fridges should be {{ '%g'|format(fridge_max) }}°C or colder, freezers {{ '%g'|format(freezer_max) }}°C or colder.
+    The time is recorded automatically.</p>
+</section>
+{{ errors_box(errors) }}
+
+{% if appliances %}
+  <div class="kind-totals appliance-totals">
+    {% for a in appliances %}
+      <div class="{{ 'is-warm' if a.too_warm }}">
+        <strong>{{ '%g'|format(a.latest.temperature) }}°C</strong>{{ a.name }}
+        <small>{{ a.latest.entered_at|when }}</small>
+      </div>
+    {% endfor %}
+  </div>
+{% endif %}
+
+{% if not show_removed %}
+  <form method="post" id="temp-form">
+    <section class="card">
+      {% if appliances %}
+        <p class="hint">Tap one to check it:</p>
+        <div class="appliance-picks">
+          {% for a in appliances %}
+            <button type="button" class="button small outline" data-name="{{ a.name }}" data-kind="{{ a.kind }}">{{ a.name }}</button>
+          {% endfor %}
+        </div>
+      {% endif %}
+      {% for f in fields %}{{ field(f, values) }}{% endfor %}
+      <p class="errors-inline" id="warm-warning" hidden></p>
+      <button type="submit" class="button">Save - checked just now</button>
+    </section>
+  </form>
+{% endif %}
+
+<nav class="tabs">
+  <a href="{{ url_for('biz.temperatures') }}" class="{{ 'is-current' if not show_removed }}">Log</a>
+  <a href="{{ url_for('biz.temperatures', show='removed') }}" class="{{ 'is-current' if show_removed }}">Removed</a>
+</nav>
+
+{% for e in entries %}
+  {% set warm = too_warm(e.kind, e.temperature) %}
+  <a class="card record {{ 'is-cancelled' if e.removed }} {{ 'warn' if warm and not e.removed }}" id="entry-{{ e.id }}"
+     href="{{ url_for('biz.temperature_edit', entry_id=e.id) }}">
+    <div class="order-head"><strong>{{ e.appliance }}</strong><span>{{ '%g'|format(e.temperature) }}°C</span></div>
+    <p class="badges">{% if warm %}<span class="badge badge-warn">Too warm</span>{% else %}<span class="badge badge-yes">OK</span>{% endif %}
+      <span class="hint">{{ kinds.get(e.kind, e.kind) }} · {{ e.entered_at|when }}{{ ' · by ' ~ e.checked_by if e.checked_by }}</span></p>
+    {% if e.action %}<p class="notes">{{ e.action }}</p>{% endif %}
+  </a>
+{% else %}
+  <section class="card"><p>Nothing logged yet.</p></section>
+{% endfor %}
+
+<p class="downloads">Download: <a href="{{ url_for('biz.temperatures_csv') }}">temperature log (CSV)</a></p>
+
+<script>
+  (function () {
+    var form = document.getElementById('temp-form');
+    if (!form) return;
+    var limits = { fridge: {{ fridge_max|tojson }}, freezer: {{ freezer_max|tojson }} };
+    var name = form.querySelector('[name="appliance"]'), kind = form.querySelector('[name="kind"]');
+    var temp = form.querySelector('[name="temperature"]'), warning = document.getElementById('warm-warning');
+    var known = {};
+    form.querySelectorAll('[data-name]').forEach(function (b) {
+      known[b.dataset.name.trim().toLowerCase()] = b.dataset.kind;
+      b.addEventListener('click', function () { name.value = b.dataset.name; kind.value = b.dataset.kind; check(); temp.focus(); });
+    });
+    // A fridge or freezer used before fills in its type.
+    name.addEventListener('change', function () {
+      var k = known[name.value.trim().toLowerCase()];
+      if (k) kind.value = k;
+      check();
+    });
+    function check() {
+      var t = parseFloat(temp.value), limit = limits[kind.value];
+      var warm = !isNaN(t) && limit !== undefined && t > limit;
+      warning.hidden = !warm;
+      warning.textContent = warm ? 'Too warm - it should be ' + limit + '°C or colder. Say what you did about it below.' : '';
+    }
+    temp.addEventListener('input', check);
+    kind.addEventListener('change', check);
+  })();
+</script>
+{% endblock %}

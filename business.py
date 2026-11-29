@@ -51,8 +51,23 @@ STOCK_REASONS = [
     "Other",
 ]
 
-# Uploaded files (receipt photos and, later, the Documents folder).
+# Uploaded files: the Documents folder, receipt and label photos.
 UPLOAD_LIMIT_MB = 20
+
+DOCUMENT_CATEGORIES = [
+    "Registration and council letters",
+    "Food hygiene certificates",
+    "Safer Food Better Business pack",
+    "Insurance",
+    "Receipts and invoices",
+    "Inspection reports",
+    "Supplier documents",
+    "Ingredient labels and specs",
+    "Other",
+]
+
+# Warn on the Business page this many days before a document expires.
+DOCUMENT_EXPIRY_WARNING_DAYS = 30
 UPLOAD_TYPES = {
     ".pdf": "application/pdf",
     ".jpg": "image/jpeg",
@@ -102,6 +117,9 @@ def parse_profit_split(text):
         return [], f"The PROFIT_SPLIT percentages add up to {total:g}%, not 100%."
     return pots, ""
 
+
+FRIDGE_MAX_C = env_float("FRIDGE_MAX_C", 5)
+FREEZER_MAX_C = env_float("FREEZER_MAX_C", -18)
 
 PROFIT_SPLIT_TEXT = os.getenv("PROFIT_SPLIT", "").strip()
 PROFIT_SPLIT, PROFIT_SPLIT_PROBLEM = parse_profit_split(PROFIT_SPLIT_TEXT)
@@ -227,6 +245,34 @@ CREATE TABLE IF NOT EXISTS other_costs (
     entered_at   TEXT NOT NULL,
     removed      INTEGER NOT NULL DEFAULT 0
 );
+-- Which of the 14 major allergens each product contains (comma-separated keys).
+CREATE TABLE IF NOT EXISTS product_allergens (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id TEXT NOT NULL UNIQUE,
+    allergens  TEXT NOT NULL DEFAULT '',
+    details    TEXT NOT NULL DEFAULT '',
+    entered_at TEXT NOT NULL
+);
+-- Daily records. The time of each check is the real time it was entered.
+CREATE TABLE IF NOT EXISTS cleaning_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task       TEXT NOT NULL,
+    method     TEXT NOT NULL DEFAULT '',
+    done_by    TEXT NOT NULL DEFAULT '',
+    notes      TEXT NOT NULL DEFAULT '',
+    entered_at TEXT NOT NULL,
+    removed    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS temperature_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    appliance   TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    temperature REAL NOT NULL,
+    action      TEXT NOT NULL DEFAULT '',
+    checked_by  TEXT NOT NULL DEFAULT '',
+    entered_at  TEXT NOT NULL,
+    removed     INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_movements_batch ON stock_movements(batch_id);
 CREATE INDEX IF NOT EXISTS idx_recipe_lines ON recipe_ingredients(recipe_id);
 CREATE INDEX IF NOT EXISTS idx_history_record ON edit_history(record_type, record_id);
@@ -250,6 +296,10 @@ def migrate(db, db_path):
     item_columns = {row[1] for row in db.execute("PRAGMA table_info(order_items)")}
     if item_columns and "batch_id" not in item_columns:
         db.execute("ALTER TABLE order_items ADD COLUMN batch_id INTEGER")
+    # A purchase can link to a receipt (document_id) and a label photo.
+    purchase_columns = {row[1] for row in db.execute("PRAGMA table_info(purchases)")}
+    if "label_document_id" not in purchase_columns:
+        db.execute("ALTER TABLE purchases ADD COLUMN label_document_id INTEGER REFERENCES documents(id)")
 
 
 @contextmanager
@@ -320,6 +370,10 @@ RECORD_TYPES = {
     "batch": "Batch",
     "order": "Order",
     "cost": "Other cost",
+    "allergens": "Allergens",
+    "cleaning": "Cleaning log",
+    "temperature": "Temperature log",
+    "pack": "Inspection pack",
 }
 
 
@@ -384,7 +438,7 @@ class Field:
             if self.required:
                 verb = "choose" if self.kind == "select" else "fill in"
                 return None, f"Please {verb} “{self.label}”."
-            return (None if self.kind in ("number", "money", "price") else ""), None
+            return (None if self.kind in ("number", "money", "price", "temperature") else ""), None
         if self.kind == "date":
             try:
                 value = date.fromisoformat(raw)
@@ -393,6 +447,14 @@ class Field:
             if self.no_future and value > today():
                 return None, f"“{self.label}” can't be in the future."
             return raw, None
+        if self.kind == "temperature":
+            try:
+                number = float(raw.replace("°", "").replace("C", "").replace("c", "").strip())
+            except ValueError:
+                return None, f"“{self.label}” must be a number, e.g. 4 or -19."
+            if not -60 <= number <= 60:
+                return None, f"“{self.label}” doesn't look right. Please check the thermometer."
+            return number, None
         if self.kind in ("number", "money", "price"):
             try:
                 number = float(raw.replace("£", "").replace(",", ""))
@@ -421,6 +483,8 @@ class Field:
             return pounds_text(value)
         if self.kind == "number":
             return number_text(value)
+        if self.kind == "temperature":
+            return f"{number_text(value)}°C"
         if self.kind == "select":
             return self.choices.get(value, value)
         return str(value)
@@ -431,7 +495,7 @@ class Field:
             return ""
         if self.kind in ("money", "price"):
             return pounds_text(value, symbol=False)
-        if self.kind == "number":
+        if self.kind in ("number", "temperature"):
             return number_text(value, commas=False)
         return value
 
@@ -626,9 +690,9 @@ def save_document(upload, extension, title, category, doc_date="", notes=""):
 @bp.get("/documents/<int:doc_id>/file")
 def document_file(doc_id):
     doc = db().execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
-    if doc is None or not doc["stored_name"]:
+    if doc is None or doc["removed"] or not doc["stored_name"]:
         abort(404)
-    path = os.path.join(core.documents_path, os.path.basename(doc["stored_name"]))
+    path = document_path(doc)
     if not os.path.isfile(path):
         abort(404)
     return send_file(
@@ -637,6 +701,250 @@ def document_file(doc_id):
         as_attachment=request.args.get("download") == "1",
         download_name=doc["original_name"] or doc["stored_name"],
     )
+
+
+# ----------------------------------------------------------------------------
+# Documents folder
+# ----------------------------------------------------------------------------
+
+DOCUMENT_FIELDS = [
+    Field("title", "Title", required=False, max_len=200,
+          hint="e.g. Food hygiene certificate level 2. Left blank, the file name is used."),
+    Field("category", "Category", kind="select", choices={c: c for c in DOCUMENT_CATEGORIES}),
+    Field("doc_date", "Date on the document", kind="date", no_future=True),
+    Field("expiry_date", "Expiry or renewal date", kind="date", required=False,
+          hint="If it runs out, e.g. insurance or a certificate. You'll be warned 30 days before."),
+    Field("notes", "Notes", kind="textarea", required=False, max_len=1000),
+]
+
+
+def doc_ref(doc_id):
+    return f"DOC-{doc_id:03d}" if doc_id else ""
+
+
+def document_path(doc):
+    return os.path.join(core.documents_path, os.path.basename(doc["stored_name"]))
+
+
+def document_view(row, on_day=None):
+    d = dict(row)
+    on_day = on_day or today()
+    d["ref"] = doc_ref(row["id"])
+    d["extension"] = os.path.splitext(row["original_name"] or row["stored_name"])[1].lower()
+    d["is_image"] = d["extension"] in (".jpg", ".jpeg", ".png")
+    d["is_photo"] = d["is_image"] or d["extension"] in (".heic", ".heif")
+    d["kind_label"] = {".pdf": "PDF", ".doc": "Word", ".docx": "Word"}.get(d["extension"], "Photo" if d["is_photo"] else "File")
+    d["size_text"] = (f"{row['size_bytes'] / 1024 / 1024:.1f} MB" if row["size_bytes"] >= 1024 * 1024
+                      else f"{max(row['size_bytes'] // 1024, 1)} KB")
+    d["days_to_expiry"] = (date.fromisoformat(row["expiry_date"]) - on_day).days if row["expiry_date"] else None
+    d["expired"] = d["days_to_expiry"] is not None and d["days_to_expiry"] < 0
+    d["expiring"] = d["days_to_expiry"] is not None and 0 <= d["days_to_expiry"] <= DOCUMENT_EXPIRY_WARNING_DAYS
+    return d
+
+
+def find_document(doc_id):
+    row = db().execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    if row is None:
+        abort(404)
+    return document_view(row)
+
+
+def documents_for_picking(category, current_id=None):
+    """Documents to link from a purchase: that category first (newest first), plus whatever is linked now."""
+    rows = db().execute(
+        "SELECT * FROM documents WHERE removed = 0 AND (category = ? OR id = ?) "
+        "ORDER BY doc_date DESC, id DESC LIMIT 100", (category, current_id or 0),
+    ).fetchall()
+    return [document_view(r) for r in rows]
+
+
+def document_links(doc_id):
+    """Records that use a document, as (link, name) pairs."""
+    links = []
+    for row in db().execute("SELECT id, product, document_id, label_document_id FROM purchases "
+                            "WHERE document_id = ? OR label_document_id = ?", (doc_id, doc_id)):
+        what = "receipt" if row["document_id"] == doc_id else "label"
+        links.append((url_for("biz.purchase_detail", purchase_id=row["id"]),
+                      f"{purchase_ref(row['id'])} {row['product']} ({what})"))
+    for row in db().execute("SELECT id, description FROM other_costs WHERE document_id = ?", (doc_id,)):
+        links.append((url_for("biz.cost_form", cost_id=row["id"]), f"{cost_ref(row['id'])} {row['description']}"))
+    return links
+
+
+def expiring_documents():
+    limit = (today() + timedelta(days=DOCUMENT_EXPIRY_WARNING_DAYS)).isoformat()
+    rows = db().execute(
+        "SELECT * FROM documents WHERE removed = 0 AND expiry_date != '' AND expiry_date <= ? ORDER BY expiry_date",
+        (limit,),
+    ).fetchall()
+    return [document_view(r) for r in rows]
+
+
+@bp.get("/documents")
+def documents():
+    search = request.args.get("q", "").strip()[:100]
+    show_deleted = request.args.get("show") == "deleted"
+    rows = db().execute(
+        "SELECT * FROM documents WHERE removed = ? ORDER BY doc_date DESC, id DESC", (int(show_deleted),)
+    ).fetchall()
+    on_day = today()
+    docs = [document_view(r, on_day) for r in rows]
+    if search:
+        words = search.lower().split()
+        docs = [d for d in docs if all(
+            w in " ".join([d["ref"], d["title"], d["category"], d["notes"], d["original_name"]]).lower()
+            for w in words)]
+    groups = [(category, [d for d in docs if d["category"] == category]) for category in DOCUMENT_CATEGORIES]
+    others = [d for d in docs if d["category"] not in DOCUMENT_CATEGORIES]
+    if others:
+        groups.append(("Other", others))
+    return render_template("business/documents.html", groups=[g for g in groups if g[1]], search=search,
+                           total=len(docs), show_deleted=show_deleted, categories=DOCUMENT_CATEGORIES)
+
+
+def chosen_upload(files, *names):
+    """The first of these file boxes that has a file in it (camera or file picker)."""
+    for name in names:
+        upload = files.get(name)
+        if upload is not None and upload.filename:
+            return upload
+    return None
+
+
+@bp.route("/documents/new", methods=["GET", "POST"])
+def document_new():
+    errors = []
+    if request.method == "POST":
+        values, errors = read_form(DOCUMENT_FIELDS, request.form)
+        upload = chosen_upload(request.files, "photo", "file")
+        extension = None
+        if upload is None:
+            errors.insert(0, "Please take a photo or choose a file.")
+        else:
+            try:
+                extension = check_upload(upload)
+            except UploadProblem as error:
+                errors.insert(0, str(error))
+        if not errors:
+            title = values["title"] or os.path.splitext(os.path.basename(upload.filename))[0][:200] or "Document"
+            with transaction(db()):
+                doc_id = save_document(upload, extension, title, values["category"], values["doc_date"], values["notes"])
+                if values["expiry_date"]:
+                    db().execute("UPDATE documents SET expiry_date = ? WHERE id = ?", (values["expiry_date"], doc_id))
+                    log_history("document", doc_id, "edited", {"Expiry or renewal date": ["", values["expiry_date"]]})
+            flash(f"Saved as {doc_ref(doc_id)}.")
+            return redirect(url_for("biz.document_detail", doc_id=doc_id))
+        current = request.form
+    else:
+        current = {"doc_date": today().isoformat(), "category": request.args.get("category", "")}
+    return render_template("business/document_form.html", row=None, fields=DOCUMENT_FIELDS, values=current,
+                           errors=errors, limit_mb=UPLOAD_LIMIT_MB)
+
+
+@bp.route("/documents/<int:doc_id>/edit", methods=["GET", "POST"])
+def document_edit(doc_id):
+    doc = find_document(doc_id)
+    if doc["removed"]:
+        abort(404)
+    errors = []
+    if request.method == "POST":
+        values, errors = read_form(DOCUMENT_FIELDS, request.form)
+        if not errors:
+            values["title"] = values["title"] or doc["title"]
+            with transaction(db()):
+                changed = update_record("documents", "document", DOCUMENT_FIELDS, doc, values)
+            flash("Changes saved." if changed else "Nothing was changed.")
+            return redirect(url_for("biz.document_detail", doc_id=doc_id))
+        current = request.form
+    else:
+        current = {f.name: f.form_value(doc[f.name]) for f in DOCUMENT_FIELDS}
+    return render_template("business/document_form.html", row=doc, fields=DOCUMENT_FIELDS, values=current,
+                           errors=errors, limit_mb=UPLOAD_LIMIT_MB)
+
+
+@bp.get("/documents/<int:doc_id>")
+def document_detail(doc_id):
+    doc = find_document(doc_id)
+    return render_template("business/document.html", d=doc, links=document_links(doc_id),
+                           history=history_for("document", doc_id))
+
+
+@bp.post("/documents/<int:doc_id>/delete")
+def document_delete(doc_id):
+    """Delete the file. Its details stay, marked deleted, and the deletion is in the edit history."""
+    doc = find_document(doc_id)
+    if doc["removed"]:
+        flash("That document was already deleted.")
+        return redirect(url_for("biz.documents"))
+    unlinked = []
+    with transaction(db()):
+        for column, label in (("document_id", "Receipt document"), ("label_document_id", "Label document")):
+            for row in db().execute(f"SELECT id FROM purchases WHERE {column} = ?", (doc_id,)).fetchall():
+                db().execute(f"UPDATE purchases SET {column} = NULL WHERE id = ?", (row["id"],))
+                log_history("purchase", row["id"], "edited", {label: [doc["ref"] + " (deleted)", ""]})
+                unlinked.append(purchase_ref(row["id"]))
+        for row in db().execute("SELECT id FROM other_costs WHERE document_id = ?", (doc_id,)).fetchall():
+            db().execute("UPDATE other_costs SET document_id = NULL WHERE id = ?", (row["id"],))
+            log_history("cost", row["id"], "edited", {"Receipt document": [doc["ref"] + " (deleted)", ""]})
+            unlinked.append(cost_ref(row["id"]))
+        db().execute("UPDATE documents SET removed = 1 WHERE id = ?", (doc_id,))
+        log_history("document", doc_id, "deleted", {
+            "Title": doc["title"], "Category": doc["category"], "File": doc["original_name"],
+            **({"Taken off": ", ".join(unlinked)} if unlinked else {}),
+        })
+    path = document_path(doc)
+    if doc["stored_name"] and os.path.isfile(path):
+        os.remove(path)
+    flash(f"{doc['ref']} deleted." + (f" It was taken off {', '.join(unlinked)}." if unlinked else ""))
+    return redirect(url_for("biz.documents"))
+
+
+@bp.get("/documents.csv")
+def documents_csv():
+    rows = [document_view(r) for r in db().execute("SELECT * FROM documents ORDER BY id")]
+    return csv_response(
+        "documents",
+        ["Document", "Entered at", "Title", "Category", "Date", "Expiry or renewal date", "File name", "Type",
+         "Size", "Used by", "Notes", "Deleted"],
+        [[d["ref"], d["entered_at"], d["title"], d["category"], d["doc_date"], d["expiry_date"], d["original_name"],
+          d["kind_label"], d["size_text"], "; ".join(name for _link, name in document_links(d["id"])),
+          d["notes"], "Yes" if d["removed"] else ""] for d in rows],
+    )
+
+
+def safe_file_name(text):
+    return re.sub(r'[\\/:*?"<>|\r\n\t]+', "-", text).strip(" .-")[:80] or "document"
+
+
+@bp.get("/download-everything.zip")
+def download_everything():
+    """One zip of every document plus the inspection pack, as a backup.
+    Built in a temporary file so a big folder of photos doesn't fill the memory."""
+    import tempfile
+    import zipfile
+    docs = [document_view(r) for r in db().execute("SELECT * FROM documents WHERE removed = 0 ORDER BY id")]
+    missing = []
+    backup = tempfile.TemporaryFile()
+    with zipfile.ZipFile(backup, "w", zipfile.ZIP_DEFLATED) as pack:
+        pack.writestr("README.txt", inspection_readme() + "\r\ndocuments/: every document, in a folder for each "
+                      "category. documents.csv lists them all.\r\n")
+        for name, text in inspection_csvs():
+            pack.writestr(f"inspection-pack/{name}", text.encode("utf-8"))
+        for d in docs:
+            path = document_path(d)
+            if not d["stored_name"] or not os.path.isfile(path):
+                missing.append(d["ref"])
+                continue
+            name = f"{d['doc_date'] or d['entered_at'][:10]} {safe_file_name(d['title'])} ({d['ref']}){d['extension']}"
+            # Photos and PDFs are already compressed, so they're stored as they are.
+            pack.write(path, f"documents/{safe_file_name(d['category'])}/{name}", compress_type=zipfile.ZIP_STORED)
+        if missing:
+            pack.writestr("MISSING-FILES.txt", "These documents' files couldn't be found:\r\n" + "\r\n".join(missing))
+    log_history("pack", 0, "everything downloaded", {"Documents": str(len(docs) - len(missing)),
+                                                     **({"Missing files": ", ".join(missing)} if missing else {})})
+    backup.seek(0)
+    return send_file(backup, mimetype="application/zip", as_attachment=True,
+                     download_name=f"bakery-records-{today().isoformat()}.zip")
 
 
 # ----------------------------------------------------------------------------
@@ -892,12 +1200,8 @@ def purchase_form(purchase_id=None):
         supplier_id, new_supplier, problem = choose_supplier(request.form)
         if problem:
             errors.insert(0, problem)
-        upload = request.files.get("receipt_photo")
-        try:
-            extension = check_upload(upload)
-        except UploadProblem as error:
-            errors.append(str(error))
-            extension = None
+        doc_choices, doc_errors = read_purchase_documents(request)
+        errors += doc_errors
         if row and values["pack_size"] and values["packs"] and values["pack_size"] * values["packs"] < row["used"] - 1e-6:
             errors.append(
                 f"{number_text(row['used'])} {row['unit']} of this has already been used, "
@@ -919,23 +1223,18 @@ def purchase_form(purchase_id=None):
                     if row["supplier_id"] != supplier_id:
                         extra["Supplier"] = [row["supplier_name"] or "", supplier_name(supplier_id)]
                     changed = update_record("purchases", "purchase", PURCHASE_FIELDS, row, values, extra)
-                if extension:
-                    doc_id = save_document(
-                        upload, extension, f"Receipt - {purchase_ref(record_id)} {values['product']}",
-                        "Receipts and invoices", values["bought_on"],
-                    )
-                    db().execute("UPDATE purchases SET document_id = ? WHERE id = ?", (doc_id, record_id))
-                    old = f"DOC-{row['document_id']:03d}" if row and row["document_id"] else ""
-                    log_history("purchase", record_id, "edited", {"Receipt photo": [old, f"DOC-{doc_id:03d}"]})
+                docs_changed = save_purchase_documents(record_id, row, values, doc_choices)
             if row is None:
                 flash(f"Saved as {purchase_ref(record_id)}.")
             else:
-                flash("Changes saved." if changed or extension else "Nothing was changed.")
+                flash("Changes saved." if changed or docs_changed else "Nothing was changed.")
             return redirect(url_for("biz.purchase_detail", purchase_id=record_id))
         current = request.form
     elif row:
         current = {f.name: f.form_value(row[f.name]) for f in PURCHASE_FIELDS}
         current["supplier_id"] = str(row["supplier_id"] or "")
+        for column, _upload, link_name, _category, _label in PURCHASE_DOCUMENTS:
+            current[link_name] = str(row[column] or "")
     else:
         current = {"bought_on": today().isoformat(), "packs": "1", "date_kind": "best-before"}
         copy_id = request.args.get("copy", type=int)
@@ -948,7 +1247,65 @@ def purchase_form(purchase_id=None):
     return render_template(
         "business/purchase_form.html", row=row, fields=PURCHASE_FIELDS, values=current, errors=errors,
         suppliers=active_suppliers(), suggestions=product_suggestions(),
+        receipt_docs=documents_for_picking("Receipts and invoices", row["document_id"] if row else None),
+        label_docs=documents_for_picking("Ingredient labels and specs", row["label_document_id"] if row else None),
     )
+
+
+# The documents a purchase can link to: (column, upload box, "pick existing" box, category, name).
+PURCHASE_DOCUMENTS = [
+    ("document_id", "receipt_photo", "receipt_link", "Receipts and invoices", "Receipt"),
+    ("label_document_id", "label_photo", "label_link", "Ingredient labels and specs", "Label"),
+]
+
+
+def linked_documents(purchase):
+    """[(name, document)] for a purchase's receipt and label, if they're linked and not deleted."""
+    found = []
+    for column, _upload, _link, _category, label in PURCHASE_DOCUMENTS:
+        if purchase[column]:
+            row = db().execute("SELECT * FROM documents WHERE id = ? AND removed = 0", (purchase[column],)).fetchone()
+            if row:
+                found.append((label, document_view(row)))
+    return found
+
+
+def read_purchase_documents(req):
+    """Check the receipt and label boxes on the purchase form before anything is saved.
+    For each: a new upload, or an existing document picked from the list (or none)."""
+    choices, errors = {}, []
+    for column, upload_name, link_name, _category, label in PURCHASE_DOCUMENTS:
+        upload = req.files.get(upload_name)
+        try:
+            extension = check_upload(upload)
+        except UploadProblem as error:
+            errors.append(f"{label} photo: {error}")
+            extension = None
+        link_id = None
+        raw = (req.form.get(link_name) or "").strip()
+        if raw:
+            try:
+                link_id = int(raw)
+            except ValueError:
+                link_id = -1
+            if not db().execute("SELECT 1 FROM documents WHERE id = ? AND removed = 0", (link_id,)).fetchone():
+                errors.append(f"That {label.lower()} document can't be found. Please choose another.")
+        choices[column] = (upload, extension, link_id)
+    return choices, errors
+
+
+def save_purchase_documents(record_id, row, values, choices):
+    changed = False
+    for column, _upload, _link, category, label in PURCHASE_DOCUMENTS:
+        upload, extension, link_id = choices[column]
+        old_id = row[column] if row else None
+        new_id = (save_document(upload, extension, f"{label} - {purchase_ref(record_id)} {values['product']}",
+                                category, values["bought_on"]) if extension else link_id)
+        if new_id != old_id:
+            db().execute(f"UPDATE purchases SET {column} = ? WHERE id = ?", (new_id, record_id))
+            log_history("purchase", record_id, "edited", {f"{label} document": [doc_ref(old_id), doc_ref(new_id)]})
+            changed = True
+    return changed
 
 
 @bp.get("/purchases/<int:purchase_id>")
@@ -958,9 +1315,7 @@ def purchase_detail(purchase_id):
     movements = db().execute(
         "SELECT * FROM stock_movements WHERE purchase_id = ? ORDER BY id", (purchase_id,)
     ).fetchall()
-    document = None
-    if purchase["document_id"]:
-        document = db().execute("SELECT * FROM documents WHERE id = ?", (purchase["document_id"],)).fetchone()
+    document = linked_documents(purchase)
     return render_template(
         "business/purchase.html", p=purchase, movements=movements, document=document,
         history=history_for("purchase", purchase_id), reasons=STOCK_REASONS,
@@ -1025,12 +1380,12 @@ def purchases_csv():
         "ingredient-purchases",
         ["Purchase ID", "Entered at", "Date bought", "Supplier", "Product", "Brand", "Pack size", "Unit",
          "Packs", "Total bought", "Total price (£)", "Cost per unit (£)", "Batch/lot code", "Date type",
-         "Date", "Stored", "Receipt reference", "Receipt document", "Used", "Remaining", "Status", "Notes",
+         "Date", "Stored", "Receipt reference", "Receipt document", "Label document", "Used", "Remaining", "Status", "Notes",
          "Removed"],
         [[p["ref"], p["entered_at"], p["bought_on"], p["supplier_name"] or "", p["product"], p["brand"],
           plain(p["pack_size"]), p["unit"], plain(p["packs"]), plain(p["total_qty"]), f"{p['total_pence'] / 100:.2f}",
           f"{p['unit_cost']:.5f}", p["lot_code"], p["date_label"], p["expiry_date"], p["storage"],
-          p["receipt_ref"], f"DOC-{p['document_id']:03d}" if p["document_id"] else "",
+          p["receipt_ref"], doc_ref(p["document_id"]), doc_ref(p["label_document_id"]),
           plain(p["used"]), plain(p["remaining"]), purchase_status(p), p["notes"],
           "Yes" if p["removed"] else ""] for p in rows],
     )
@@ -1323,6 +1678,7 @@ def settings():
         "business/settings.html", by_size=by_size, totals=packaging_costs(), fields=PACKAGING_FIELDS,
         target=TARGET_MARGIN_PERCENT, low_percent=LOW_STOCK_PERCENT, use_soon_days=USE_SOON_DAYS,
         documents_path=core.documents_path, split=PROFIT_SPLIT, split_problem=PROFIT_SPLIT_PROBLEM,
+        fridge_max=FRIDGE_MAX_C, freezer_max=FREEZER_MAX_C,
     )
 
 
@@ -1970,7 +2326,7 @@ def trace(query):
     return {
         "start": {"ING": "purchase", "B": "batch"}.get(kind, "order"),
         "ref": {"ING": purchase_ref, "B": batch_ref}.get(kind, core.reference)(number),
-        "purchases": [find_purchase(pid) for pid in sorted(purchase_ids)],
+        "purchases": [{**p, "documents": linked_documents(p)} for p in map(find_purchase, sorted(purchase_ids))],
         "batches": batches_found,
         "orders": orders_found,
     }
@@ -2334,6 +2690,373 @@ def profit_csv():
 
 
 # ----------------------------------------------------------------------------
+# Allergen matrix (drives the allergen text on the order form)
+# ----------------------------------------------------------------------------
+
+# The 14 major allergens, in the order they're listed in UK food law guidance.
+ALLERGENS = {
+    "gluten": "Cereals containing gluten",
+    "crustaceans": "Crustaceans",
+    "eggs": "Eggs",
+    "fish": "Fish",
+    "peanuts": "Peanuts",
+    "soybeans": "Soybeans",
+    "milk": "Milk",
+    "nuts": "Nuts",
+    "celery": "Celery",
+    "mustard": "Mustard",
+    "sesame": "Sesame",
+    "sulphites": "Sulphites",
+    "lupin": "Lupin",
+    "molluscs": "Molluscs",
+}
+
+ALLERGEN_DETAILS_FIELD = Field("details", "Extra detail for customers", required=False, max_len=200)
+
+
+def allergen_rows():
+    """{product_id: row} for products that have had their allergens set."""
+    return {r["product_id"]: r for r in db().execute("SELECT * FROM product_allergens")}
+
+
+def allergen_set(row):
+    return {key for key in (row["allergens"] or "").split(",") if key in ALLERGENS} if row else set()
+
+
+def allergen_text(row):
+    """The sentence customers see on the order form."""
+    if row is None:
+        return "Please ask us about allergens before ordering."
+    contains = [ALLERGENS[key].lower() for key in ALLERGENS if key in allergen_set(row)]
+    text = ("Contains " + ", ".join(contains) + ".") if contains else "None of the 14 major allergens."
+    if row["details"]:
+        text += " " + row["details"].rstrip(".") + "."
+    return text
+
+
+def allergen_texts(db_connection=None):
+    """Allergen text for each product on the order form. Called from app.py."""
+    rows = {r["product_id"]: r for r in (db_connection or db()).execute("SELECT * FROM product_allergens")}
+    return {p["id"]: allergen_text(rows.get(p["id"])) for p in core.products}
+
+
+def products_missing_allergens():
+    rows = allergen_rows()
+    return [p for p in core.products if p["id"] not in rows]
+
+
+@bp.route("/allergens", methods=["GET", "POST"])
+def allergens():
+    rows = allergen_rows()
+    errors = []
+    if request.method == "POST":
+        form = request.form
+        updates = []
+        for product in core.products:
+            ticked = {key for key in ALLERGENS if form.get(f"a_{product['id']}_{key}")}
+            details, error = ALLERGEN_DETAILS_FIELD.parse({"details": form.get(f"details_{product['id']}", "")})
+            if error:
+                errors.append(f"{product['name']}: {error}")
+            updates.append((product, ticked, details))
+        if not errors:
+            saved = 0
+            with transaction(db()):
+                for product, ticked, details in updates:
+                    row = rows.get(product["id"])
+                    value = ",".join(key for key in ALLERGENS if key in ticked)
+                    if row is None:
+                        cursor = db().execute(
+                            "INSERT INTO product_allergens (product_id, allergens, details, entered_at) VALUES (?, ?, ?, ?)",
+                            (product["id"], value, details, stamp()),
+                        )
+                        log_history("allergens", cursor.lastrowid, "created", {
+                            "Product": product["name"],
+                            "Contains": ", ".join(ALLERGENS[k] for k in ALLERGENS if k in ticked) or "none of the 14",
+                            **({"Detail": details} if details else {}),
+                        })
+                        saved += 1
+                        continue
+                    before = allergen_set(row)
+                    changes = {ALLERGENS[k]: ["Yes" if k in before else "No", "Yes" if k in ticked else "No"]
+                               for k in ALLERGENS if (k in before) != (k in ticked)}
+                    if (row["details"] or "") != details:
+                        changes["Detail"] = [row["details"], details]
+                    if changes:
+                        db().execute("UPDATE product_allergens SET allergens = ?, details = ? WHERE id = ?",
+                                     (value, details, row["id"]))
+                        log_history("allergens", row["id"], "edited", {"Product": product["name"], **changes})
+                        saved += 1
+            flash(f"Allergens saved for {saved} product{'' if saved == 1 else 's'}. The order form now shows them."
+                  if saved else "Nothing was changed.")
+            return redirect(url_for("biz.allergens"))
+    texts = {p["id"]: allergen_text(rows.get(p["id"])) for p in core.products}
+    history = []
+    for row in rows.values():
+        history += history_for("allergens", row["id"])
+    history.sort(key=lambda e: e["id"], reverse=True)
+    return render_template(
+        "business/allergens.html", products=core.products, allergens=ALLERGENS, rows=rows,
+        ticked={pid: allergen_set(row) for pid, row in rows.items()}, texts=texts, errors=errors,
+        form=request.form if request.method == "POST" else None, history=history[:30],
+    )
+
+
+@bp.get("/allergens.csv")
+def allergens_csv():
+    rows = allergen_rows()
+    return csv_response(
+        "allergens",
+        ["Product", "Set", *ALLERGENS.values(), "Extra detail", "Shown to customers", "First entered at"],
+        [[p["name"], "Yes" if p["id"] in rows else "NOT SET",
+          *[("Yes" if k in allergen_set(rows.get(p["id"])) else "") for k in ALLERGENS],
+          rows[p["id"]]["details"] if p["id"] in rows else "", allergen_text(rows.get(p["id"])),
+          rows[p["id"]]["entered_at"] if p["id"] in rows else ""] for p in core.products],
+    )
+
+
+# ----------------------------------------------------------------------------
+# Cleaning and temperature logs
+# ----------------------------------------------------------------------------
+
+CLEANING_TASKS = ["Worktops", "Sink and taps", "Fridge", "Freezer", "Oven and hob", "Mixer",
+                  "Utensils and tins", "Floor", "Bins", "Hand-washing area", "Deep clean of kitchen"]
+
+CLEANING_FIELDS = [
+    Field("task", "What you cleaned", max_len=150, suggestions=CLEANING_TASKS),
+    Field("method", "How", required=False, max_len=200, hint="e.g. hot soapy water, then antibacterial spray"),
+    Field("done_by", "Done by", required=False, max_len=80),
+    Field("notes", "Notes", kind="textarea", required=False, max_len=500,
+          hint="If you're logging something done earlier, say when here."),
+]
+
+APPLIANCE_KINDS = {"fridge": "Fridge", "freezer": "Freezer"}
+
+TEMPERATURE_FIELDS = [
+    Field("appliance", "Which fridge or freezer", max_len=80, hint="e.g. Kitchen fridge, Garage freezer"),
+    Field("kind", "Type", kind="select", choices=APPLIANCE_KINDS),
+    Field("temperature", "Temperature (°C)", kind="temperature", hint="For a freezer this is minus, e.g. -19."),
+    Field("action", "What you did about it", kind="textarea", required=False, max_len=500,
+          hint="Needed if it's too warm, e.g. turned it colder, moved the food, checked again in an hour."),
+    Field("checked_by", "Checked by", required=False, max_len=80),
+]
+
+
+def temperature_limit(kind):
+    return FRIDGE_MAX_C if kind == "fridge" else FREEZER_MAX_C
+
+
+def too_warm(kind, temperature):
+    return temperature > temperature_limit(kind) + 1e-9
+
+
+def log_entries(table, include_removed=False, limit=300):
+    where = "" if include_removed else " WHERE removed = 0"
+    return db().execute(f"SELECT * FROM {table}{where} ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+
+def last_value(table, column):
+    row = db().execute(f"SELECT {column} FROM {table} WHERE removed = 0 AND {column} != '' "
+                       "ORDER BY id DESC LIMIT 1").fetchone()
+    return row[0] if row else ""
+
+
+def appliances():
+    """Every fridge and freezer logged before, with its type and latest reading."""
+    found = {}
+    for row in log_entries("temperature_log", limit=2000):
+        key = row["appliance"].strip().lower()
+        if key not in found:
+            found[key] = {"name": row["appliance"], "kind": row["kind"], "latest": row,
+                          "too_warm": too_warm(row["kind"], row["temperature"])}
+    return sorted(found.values(), key=lambda a: a["name"].lower())
+
+
+def log_page(table, record_type, fields, template, extra_check=None, defaults=None, **context):
+    """The list-and-add page shared by the cleaning and temperature logs."""
+    errors = []
+    if request.method == "POST":
+        values, errors = read_form(fields, request.form)
+        if not errors and extra_check:
+            errors += extra_check(values)
+        if not errors:
+            with transaction(db()):
+                record_id = insert_record(table, record_type, fields, values)
+            flash("Saved at " + when_filter(stamp()) + ".")
+            return redirect(url_for(request.endpoint) + f"#entry-{record_id}")
+        current = request.form
+    else:
+        current = defaults or {}
+    show_removed = request.args.get("show") == "removed"
+    entries = [e for e in log_entries(table, include_removed=show_removed) if bool(e["removed"]) == show_removed]
+    return render_template(template, fields=fields, values=current, errors=errors, entries=entries,
+                           show_removed=show_removed, **context)
+
+
+def log_edit(table, record_type, fields, entry_id, back_endpoint, title, extra_check=None):
+    row = db().execute(f"SELECT * FROM {table} WHERE id = ?", (entry_id,)).fetchone()
+    if row is None:
+        abort(404)
+    errors = []
+    if request.method == "POST":
+        if request.form.get("remove") == "1":
+            with transaction(db()):
+                set_removed(table, record_type, entry_id, not row["removed"])
+            flash("Restored." if row["removed"] else "Removed. It's kept in the edit history.")
+            return redirect(url_for(back_endpoint))
+        values, errors = read_form(fields, request.form)
+        if not errors and extra_check:
+            errors += extra_check(values)
+        if not errors:
+            with transaction(db()):
+                changed = update_record(table, record_type, fields, row, values)
+            flash("Changes saved." if changed else "Nothing was changed.")
+            return redirect(url_for(back_endpoint) + f"#entry-{entry_id}")
+        current = request.form
+    else:
+        current = {f.name: f.form_value(row[f.name]) for f in fields}
+    return render_template("business/log_edit.html", row=row, fields=fields, values=current, errors=errors,
+                           history=history_for(record_type, entry_id), back=url_for(back_endpoint), title=title)
+
+
+@bp.route("/cleaning", methods=["GET", "POST"])
+def cleaning():
+    return log_page("cleaning_log", "cleaning", CLEANING_FIELDS, "business/cleaning.html",
+                    defaults={"done_by": last_value("cleaning_log", "done_by")})
+
+
+@bp.route("/cleaning/<int:entry_id>/edit", methods=["GET", "POST"])
+def cleaning_edit(entry_id):
+    return log_edit("cleaning_log", "cleaning", CLEANING_FIELDS, entry_id, "biz.cleaning", "cleaning entry")
+
+
+@bp.get("/cleaning.csv")
+def cleaning_csv():
+    return csv_response(
+        "cleaning-log",
+        ["Entry", "Done at (time entered)", "What was cleaned", "How", "Done by", "Notes", "Removed"],
+        [[f"CL-{r['id']:03d}", r["entered_at"], r["task"], r["method"], r["done_by"], r["notes"],
+          "Yes" if r["removed"] else ""] for r in reversed(log_entries("cleaning_log", True, 100000))],
+    )
+
+
+def check_temperature(values):
+    if too_warm(values["kind"], values["temperature"]) and not values.get("action"):
+        limit = temperature_limit(values["kind"])
+        return [f"That's warmer than {limit:g}°C, which is too warm for a {values['kind']}. "
+                "Please say what you did about it, then save."]
+    return []
+
+
+@bp.route("/temperatures", methods=["GET", "POST"])
+def temperatures():
+    known = appliances()
+    return log_page(
+        "temperature_log", "temperature", TEMPERATURE_FIELDS, "business/temperatures.html",
+        extra_check=check_temperature,
+        defaults={"checked_by": last_value("temperature_log", "checked_by"),
+                  "appliance": known[0]["name"] if known else "", "kind": known[0]["kind"] if known else ""},
+        appliances=known, fridge_max=FRIDGE_MAX_C, freezer_max=FREEZER_MAX_C, too_warm=too_warm,
+        kinds=APPLIANCE_KINDS,
+    )
+
+
+@bp.route("/temperatures/<int:entry_id>/edit", methods=["GET", "POST"])
+def temperature_edit(entry_id):
+    return log_edit("temperature_log", "temperature", TEMPERATURE_FIELDS, entry_id, "biz.temperatures",
+                    "temperature check", extra_check=check_temperature)
+
+
+@bp.get("/temperatures.csv")
+def temperatures_csv():
+    return csv_response(
+        "temperature-log",
+        ["Entry", "Checked at (time entered)", "Fridge or freezer", "Type", "Temperature (°C)", "Limit (°C)",
+         "Too warm", "What was done", "Checked by", "Removed"],
+        [[f"T-{r['id']:03d}", r["entered_at"], r["appliance"], APPLIANCE_KINDS.get(r["kind"], r["kind"]),
+          plain(r["temperature"]), f"{temperature_limit(r['kind']):g}",
+          "YES" if too_warm(r["kind"], r["temperature"]) else "", r["action"], r["checked_by"],
+          "Yes" if r["removed"] else ""] for r in reversed(log_entries("temperature_log", True, 100000))],
+    )
+
+
+# ----------------------------------------------------------------------------
+# Orders CSV and the inspection pack
+# ----------------------------------------------------------------------------
+
+@bp.get("/orders.csv")
+def orders_csv():
+    rows = db().execute(
+        "SELECT o.*, i.product_name, i.box_size, i.quantity, i.line_pence, i.batch_id FROM orders o "
+        "LEFT JOIN order_items i ON i.order_id = o.id ORDER BY o.id, i.id"
+    ).fetchall()
+    return csv_response(
+        "orders",
+        ["Order", "Ordered at", "Customer", "Phone", "Email", "Collection or delivery", "Address", "Postcode",
+         "Date supplied", "Slot", "Product", "Box size", "Boxes", "Line price (£)", "Batch", "Order total (£)",
+         "Paid", "Collected/delivered", "Cancelled", "Notes"],
+        [[core.reference(r["id"]), r["created_at"], r["name"], r["phone"], r["email"], r["method"],
+          f"{r['address1']}, {r['town']}" if r["method"] == "delivery" else "", r["postcode"],
+          supplied_on(r).isoformat(), r["slot"], r["product_name"] or "", r["box_size"] or "", r["quantity"] or "",
+          f"{r['line_pence'] / 100:.2f}" if r["line_pence"] is not None else "",
+          batch_ref(r["batch_id"]) if r["batch_id"] else "", f"{r['total_pence'] / 100:.2f}",
+          "Yes" if r["paid"] else "", "Yes" if r["collected"] else "", "Yes" if r["cancelled"] else "",
+          r["notes"]] for r in rows],
+    )
+
+
+# Every file in the inspection pack: (file name, the page that makes it, what it is).
+INSPECTION_FILES = [
+    ("orders.csv", "orders_csv", "Every order line, with customer, date supplied and the batch it came from."),
+    ("batches.csv", "batches_csv", "Every bake: date, product, quantity and cost."),
+    ("batch-ingredients.csv", "batch_ingredients_csv", "Which ingredient purchases went into each batch."),
+    ("ingredient-purchases.csv", "purchases_csv", "Every ingredient bought: supplier, lot code, dates, storage."),
+    ("stock-movements.csv", "stock_movements_csv", "Stock taken out: used in batches, thrown away, corrections."),
+    ("suppliers.csv", "suppliers_csv", "Suppliers and their contact details."),
+    ("allergens.csv", "allergens_csv", "The 14 major allergens in each product, as shown to customers."),
+    ("recipes.csv", "recipes_csv", "Ingredients in each recipe."),
+    ("cleaning-log.csv", "cleaning_csv", "Cleaning records, timed when entered."),
+    ("temperature-log.csv", "temperatures_csv", "Fridge and freezer checks, timed when entered."),
+    ("documents.csv", "documents_csv", "Business documents: certificates, insurance, receipts, labels."),
+    ("edit-history.csv", "history_csv", "Every record added, changed or removed, with the time."),
+]
+
+
+def inspection_csvs():
+    """[(file name, CSV text)] for the inspection pack."""
+    files = []
+    for name, view, _about in INSPECTION_FILES:
+        response = globals()[view]()
+        files.append((name, response.get_data(as_text=True)))
+    return files
+
+
+def inspection_readme():
+    lines = [
+        "Inspection pack - Cynthia's Homemade Tea Cakes",
+        f"Made {when_filter(stamp())}.",
+        "",
+        "Every record keeps the real date and time it was entered. Changes are listed in edit-history.csv.",
+        "Records removed by mistake are kept and marked 'Removed'.",
+        "",
+    ]
+    lines += [f"{name}: {about}" for name, _view, about in INSPECTION_FILES]
+    return "\r\n".join(lines) + "\r\n"
+
+
+@bp.get("/inspection-pack.zip")
+def inspection_pack():
+    import zipfile
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as pack:
+        pack.writestr("README.txt", inspection_readme())
+        for name, text in inspection_csvs():
+            pack.writestr(name, text.encode("utf-8"))
+    log_history("pack", 0, "downloaded")
+    return Response(buffer.getvalue(), mimetype="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="inspection-pack-{today().isoformat()}.zip"'})
+
+
+# ----------------------------------------------------------------------------
 # Edit history and dashboard
 # ----------------------------------------------------------------------------
 
@@ -2344,7 +3067,7 @@ def record_link(record_type, record_id):
     if record_type == "supplier":
         return url_for("biz.supplier_form", supplier_id=record_id), supplier_ref(record_id)
     if record_type == "document":
-        return url_for("biz.document_file", doc_id=record_id), f"DOC-{record_id:03d}"
+        return url_for("biz.document_detail", doc_id=record_id), doc_ref(record_id)
     if record_type == "recipe":
         row = db().execute("SELECT product_id FROM recipes WHERE id = ?", (record_id,)).fetchone()
         if row:
@@ -2358,6 +3081,18 @@ def record_link(record_type, record_id):
         return url_for("biz.batch_detail", batch_id=record_id), batch_ref(record_id)
     if record_type == "cost":
         return url_for("biz.cost_form", cost_id=record_id), cost_ref(record_id)
+    if record_type == "allergens":
+        row = db().execute("SELECT product_id FROM product_allergens WHERE id = ?", (record_id,)).fetchone()
+        name = next((p["name"] for p in core.products if row and p["id"] == row["product_id"]), "")
+        return url_for("biz.allergens"), name
+    if record_type == "cleaning":
+        return url_for("biz.cleaning_edit", entry_id=record_id), f"CL-{record_id:03d}"
+    if record_type == "temperature":
+        return url_for("biz.temperature_edit", entry_id=record_id), f"T-{record_id:03d}"
+    if record_type == "pack":
+        return None, ""
+    if record_type == "stock":
+        return None, f"stock movement {record_id}"
     if record_type == "order":
         return url_for("biz.trace_page", q=core.reference(record_id)), core.reference(record_id)
     return None, f"#{record_id}"
@@ -2392,4 +3127,12 @@ def dashboard():
                            use_soon_days=USE_SOON_DAYS, margins=margin_warnings(), target=TARGET_MARGIN_PERCENT,
                            this_week=period_report("week", *period_bounds("week", today())),
                            this_month=period_report("month", *period_bounds("month", today())),
-                           split_problem=PROFIT_SPLIT_PROBLEM)
+                           split_problem=PROFIT_SPLIT_PROBLEM, missing_allergens=products_missing_allergens(),
+                           warm=[a for a in appliances() if a["too_warm"]],
+                           last_temperature=last_entry("temperature_log"), last_cleaning=last_entry("cleaning_log"),
+                           fridge_max=FRIDGE_MAX_C, freezer_max=FREEZER_MAX_C, expiring=expiring_documents(),
+                           expiry_days=DOCUMENT_EXPIRY_WARNING_DAYS)
+
+
+def last_entry(table):
+    return db().execute(f"SELECT * FROM {table} WHERE removed = 0 ORDER BY id DESC LIMIT 1").fetchone()

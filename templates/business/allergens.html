@@ -1,0 +1,72 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import errors_box %}
+{% block title %}Allergens{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Allergens</h1>
+  <p class="hint">Tick every one of the 14 major allergens in each product. This is what customers see on the order form.</p>
+</section>
+{{ errors_box(errors) }}
+
+<form method="post">
+  <section class="card matrix-card">
+    <table class="bake allergen-matrix">
+      <thead>
+        <tr>
+          <th scope="col">Allergen</th>
+          {% for p in products %}<th scope="col"><span>{{ p.name }}</span></th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for key, label in allergens.items() %}
+          <tr>
+            <th scope="row">{{ label }}</th>
+            {% for p in products %}
+              {% set name = 'a_' ~ p.id ~ '_' ~ key %}
+              {% set on = (form.get(name) if form else key in ticked.get(p.id, [])) %}
+              <td><input type="checkbox" name="{{ name }}" value="1" {{ 'checked' if on }}
+                         aria-label="{{ p.name }} contains {{ label|lower }}"></td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <h2>Shown to customers</h2>
+  {% for p in products %}
+    <section class="card">
+      <h3>{{ p.name }}</h3>
+      {% if p.id not in rows %}<p class="badges"><span class="badge badge-warn">Not set yet</span></p>{% endif %}
+      <p class="allergens"><strong>Allergens:</strong> {{ texts[p.id] }}</p>
+      <label for="details-{{ p.id }}">Extra detail <span class="optional">(optional)</span></label>
+      <input type="text" id="details-{{ p.id }}" name="details_{{ p.id }}" maxlength="200"
+             value="{{ form.get('details_' ~ p.id, '') if form else (rows[p.id].details if p.id in rows else '') }}">
+      <p class="hint">Name the cereal or nut, e.g. “Gluten from wheat” or “Nuts: almonds”.</p>
+    </section>
+  {% endfor %}
+
+  <button type="submit" class="button">Save allergens</button>
+  <p class="hint centre">Saving with nothing ticked records that the product has none of the 14 major allergens.</p>
+</form>
+
+<h2>Recent changes</h2>
+<section class="card">
+  {% for e in history %}
+    <div class="history-entry">
+      <p><strong>{{ e.changes.get('Product', '') }}</strong> · {{ e.action }} <span class="hint">{{ e.changed_at|when }}</span></p>
+      <ul class="changes">
+        {% for label, change in e.changes.items() if label != 'Product' %}
+          {% if change is sequence and change is not string and change|length == 2 %}
+            <li>{{ label }}: <s>{{ change[0] or '(blank)' }}</s> → <strong>{{ change[1] or '(blank)' }}</strong></li>
+          {% else %}<li>{{ label }}: {{ change }}</li>{% endif %}
+        {% endfor %}
+      </ul>
+    </div>
+  {% else %}
+    <p>No changes yet.</p>
+  {% endfor %}
+</section>
+
+<p class="downloads">Download: <a href="{{ url_for('biz.allergens_csv') }}">allergen matrix (CSV)</a></p>
+{% endblock %}

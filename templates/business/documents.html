@@ -1,0 +1,47 @@
+{% extends "business/layout.html" %}
+{% block title %}Documents{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Documents</h1>
+  <p class="hint">All the bakery's paperwork in one place: certificates, insurance, council letters, receipts and labels.</p>
+</section>
+<a class="button" href="{{ url_for('biz.document_new') }}">+ Add a document</a>
+
+<form method="get" class="search">
+  {% if show_deleted %}<input type="hidden" name="show" value="deleted">{% endif %}
+  <input type="search" name="q" value="{{ search }}" placeholder="Search titles and notes…" aria-label="Search documents">
+</form>
+<nav class="tabs">
+  <a href="{{ url_for('biz.documents', q=search or None) }}" class="{{ 'is-current' if not show_deleted }}">Documents</a>
+  <a href="{{ url_for('biz.documents', show='deleted', q=search or None) }}" class="{{ 'is-current' if show_deleted }}">Deleted</a>
+</nav>
+{% if search %}<p class="hint">{{ total }} found for “{{ search }}” · <a href="{{ url_for('biz.documents', show='deleted' if show_deleted else None) }}">clear</a></p>{% endif %}
+
+{% for category, docs in groups %}
+  <h2>{{ category }} <span class="optional">({{ docs|length }})</span></h2>
+  {% for d in docs %}
+    <a class="card record doc-card {{ 'is-cancelled' if d.removed }} {{ 'warn' if d.expired and not d.removed }}"
+       href="{{ url_for('biz.document_detail', doc_id=d.id) }}">
+      <span class="doc-icon" aria-hidden="true">{{ d.kind_label }}</span>
+      <span class="doc-text">
+        <strong>{{ d.title }}</strong>
+        <small>{{ d.ref }} · {{ d.doc_date|day if d.doc_date else d.entered_at|when }}{% if d.expiry_date %} · expires {{ d.expiry_date|day }}{% endif %}</small>
+        {% if d.removed %}<span class="badge badge-cancelled">Deleted</span>
+        {% elif d.expired %}<span class="badge badge-warn">Expired</span>
+        {% elif d.expiring %}<span class="badge badge-soon">Expires in {{ d.days_to_expiry }} day{{ '' if d.days_to_expiry == 1 else 's' }}</span>{% endif %}
+      </span>
+    </a>
+  {% endfor %}
+{% else %}
+  <section class="card"><p>{{ 'Nothing matches that search.' if search else ('No deleted documents.' if show_deleted else 'No documents yet.') }}</p></section>
+{% endfor %}
+
+<section class="card backup">
+  <h3>Back everything up</h3>
+  <p class="hint">One zip with every document (in a folder for each category) plus the inspection pack CSVs.
+    Keep a copy somewhere safe, e.g. your email or cloud storage.</p>
+  <a class="button" href="{{ url_for('biz.download_everything') }}">Download everything</a>
+</section>
+<p class="downloads">Download: <a href="{{ url_for('biz.documents_csv') }}">list of documents (CSV)</a> ·
+  <a href="{{ url_for('biz.inspection_pack') }}">inspection pack (zip)</a></p>
+{% endblock %}

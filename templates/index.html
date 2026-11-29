@@ -49,7 +49,7 @@
         {% endif %}
         <h3>{{ product.name }}</h3>
         <p>{{ product.description }}</p>
-        <p class="allergens"><strong>Allergens:</strong> {{ product.allergens }}</p>
+        <p class="allergens"><strong>Allergens:</strong> {{ allergen_text[product.id] }}</p>
         {% for size in box_sizes %}
           {% set field = 'qty_' ~ product.id ~ '_' ~ size %}
           <div class="size-row">

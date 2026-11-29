@@ -473,3 +473,49 @@ dialog.sheet h2 { margin: 0; }
 .sheet-close { border: 0; background: none; font-size: 1.3rem; color: var(--charcoal); cursor: pointer; padding: 4px 8px; }
 dialog.sheet .button.outline { margin-top: 8px; }
 .profit-week { font-size: 0.85rem; color: var(--gold); font-weight: 600; }
+
+/* Allergens, cleaning and temperatures */
+.matrix-card { padding: 12px 8px; overflow-x: auto; }
+.allergen-matrix { font-size: 0.8rem; }
+.allergen-matrix thead th { vertical-align: bottom; padding: 4px 2px; }
+.allergen-matrix thead th span { display: block; font-size: 0.7rem; line-height: 1.15; color: var(--pink); }
+.allergen-matrix tbody th { text-align: left; font-weight: 600; color: var(--charcoal); padding: 6px 4px; }
+.allergen-matrix td { padding: 4px 2px; }
+.allergen-matrix input[type="checkbox"] { width: 24px; height: 24px; margin: 0; accent-color: var(--pink); }
+.allergen-matrix tbody tr:nth-child(odd) { background: #FAF9F8; }
+.appliance-totals { flex-wrap: wrap; }
+.appliance-totals div { min-width: 40%; font-size: 0.85rem; }
+.appliance-totals small { display: block; opacity: 0.75; font-size: 0.7rem; }
+.appliance-totals .is-warm { background: #FCEFF5; color: var(--pink); }
+.appliance-picks { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.appliance-picks .button { width: auto; }
+a.card.record.warn { background: #FCEFF5; }
+
+/* Documents */
+a.card.doc-card { display: flex; gap: 12px; align-items: center; padding: 12px 14px; margin: 8px 0; }
+.doc-icon {
+  flex-shrink: 0;
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--grey);
+  color: var(--pink);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.doc-text { min-width: 0; }
+.doc-text strong { display: block; overflow-wrap: anywhere; }
+.doc-text small { display: block; font-size: 0.8rem; opacity: 0.8; }
+.doc-text .badge { margin-top: 4px; }
+.doc-preview { display: block; width: 100%; max-height: 60vh; object-fit: contain; border-radius: 10px; background: var(--grey); margin-bottom: 12px; }
+.upload-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.upload-button { margin: 0; cursor: pointer; }
+.upload-button input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.upload-button .button { margin: 0; text-align: center; }
+.upload-button input:focus-visible + .button { outline: 2px solid var(--gold); outline-offset: 2px; }
+.backup { margin-top: 28px; border-top: 3px solid var(--gold); }
+h2 .optional { font-size: 0.85rem; }
