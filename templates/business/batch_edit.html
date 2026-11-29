@@ -1,0 +1,19 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import field, errors_box %}
+{% block title %}Edit {{ b.ref }}{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Edit {{ b.ref }}</h1>
+  <p class="hint">{{ b.product_name }}, baked {{ b.baked_on|day }}. Your changes will be kept in the edit history.</p>
+</section>
+{{ errors_box(errors) }}
+<form method="post">
+  <section class="card">
+    {% for f in fields %}{{ field(f, values) }}{% endfor %}
+    <p class="hint">The bake date can't be changed, because it decides which stock was in date.
+      If it's wrong, cancel this batch and record it again.</p>
+  </section>
+  <button type="submit" class="button">Save changes</button>
+</form>
+<p class="hint centre"><a href="{{ url_for('biz.batch_detail', batch_id=b.id) }}">Cancel</a></p>
+{% endblock %}

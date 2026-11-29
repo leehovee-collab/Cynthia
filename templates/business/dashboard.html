@@ -7,9 +7,20 @@
 </section>
 
 {% set w = warnings %}
+<div class="kind-totals">
+  <a class="stat" href="{{ url_for('biz.profit') }}"><strong>{{ this_week.profit|money }}</strong> profit this week</a>
+  <a class="stat" href="{{ url_for('biz.profit', view='month') }}"><strong>{{ this_month.profit|money }}</strong> profit in {{ this_month.start.strftime('%B') }}</a>
+</div>
+
 <h2>Things to check</h2>
-{% if not (w.out_of_date or w.use_soon or w.low) %}
+{% if not (w.out_of_date or w.use_soon or w.low or margins.below or margins.uncosted or split_problem) %}
   <section class="card ok"><p>All good - nothing needs checking right now.</p></section>
+{% endif %}
+{% if split_problem %}
+  <section class="card warn">
+    <h3>Profit split needs fixing</h3>
+    <p>{{ split_problem }} Change PROFIT_SPLIT in the Railway variables.</p>
+  </section>
 {% endif %}
 {% if w.out_of_date %}
   <section class="card warn">
@@ -47,11 +58,43 @@
   </section>
 {% endif %}
 
+{% if margins.below %}
+  <section class="card warn">
+    <h3>Below your {{ '%g'|format(target) }}% margin ({{ margins.below|length }})</h3>
+    <ul class="link-list">
+      {% for box in margins.below %}
+        <li><a href="{{ url_for('biz.margins') }}">{{ box.product.name }} · box of {{ box.size }}</a>
+          <span>{{ box.margin|round|int }}% margin · {{ box.profit_pence|money }} profit on {{ box.price_pence|money }}</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+{% if margins.uncosted %}
+  <section class="card soon">
+    <h3>Recipes to finish ({{ margins.uncosted|length }})</h3>
+    <p class="hint">These can't be costed yet.</p>
+    <ul class="link-list">
+      {% for row in margins.uncosted %}
+        <li><a href="{{ url_for('biz.recipe_detail', product_id=row.product.id) }}">{{ row.product.name }}</a>
+          <span>{% if not row.costing.recipe %}No recipe yet{% else %}No price for: {{ row.costing.missing|join(', ') }}{% endif %}</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+
 <h2>Records</h2>
 <div class="tiles">
   <a class="tile" href="{{ url_for('biz.purchase_form') }}"><strong>+ Log a purchase</strong><span>Ingredients you've bought</span></a>
   <a class="tile" href="{{ url_for('biz.purchases') }}"><strong>Ingredients</strong><span>Stock, dates and costs</span></a>
+  <a class="tile" href="{{ url_for('biz.batch_new') }}"><strong>+ Record a bake</strong><span>Takes ingredients out of stock</span></a>
+  <a class="tile" href="{{ url_for('biz.batches') }}"><strong>Batches</strong><span>What you baked, and for whom</span></a>
+  <a class="tile" href="{{ url_for('biz.trace_page') }}"><strong>Trace</strong><span>Ingredient → batch → customer</span></a>
   <a class="tile" href="{{ url_for('biz.suppliers') }}"><strong>Suppliers</strong><span>Where you buy from</span></a>
+  <a class="tile" href="{{ url_for('biz.cost_form') }}"><strong>+ Log a cost</strong><span>Boxes, equipment, card fees</span></a>
+  <a class="tile" href="{{ url_for('biz.profit') }}"><strong>Profit</strong><span>Weekly and monthly</span></a>
+  <a class="tile" href="{{ url_for('biz.recipes') }}"><strong>Recipes</strong><span>Cost per batch and item</span></a>
+  <a class="tile" href="{{ url_for('biz.margins') }}"><strong>Margins</strong><span>Profit on every box</span></a>
+  <a class="tile" href="{{ url_for('biz.settings') }}"><strong>Settings</strong><span>Packaging costs</span></a>
   <a class="tile" href="{{ url_for('biz.history') }}"><strong>Edit history</strong><span>Every change, with times</span></a>
 </div>
 {% endblock %}

@@ -1,0 +1,54 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import history_list %}
+{% block title %}{{ product.name }} recipe{% endblock %}
+{% block body %}
+{% set c = costing %}
+{% set label = kind_labels.get(product.kind, 'items') %}
+<section class="intro">
+  <h1>{{ product.name }}</h1>
+  <p>Recipe and cost</p>
+</section>
+
+{% if not c.recipe %}
+  <section class="card notice">
+    <p>No recipe yet. Add the ingredients for one batch and how many it makes, and the cost is worked out for you.</p>
+    <a class="button" href="{{ url_for('biz.recipe_form', product_id=product.id) }}">Add the recipe</a>
+  </section>
+{% else %}
+  <div class="kind-totals">
+    <div><strong>{{ c.batch_pence|money if c.batch_pence is not none else '–' }}</strong> per batch</div>
+    <div><strong>{{ c.item_pence|money if c.item_pence is not none else '–' }}</strong> per {{ label[:-1] if label.endswith('s') else label }}</div>
+  </div>
+  <p class="hint centre">One batch makes {{ c.recipe.items_per_batch|qty }} {{ label }}.</p>
+
+  {% if c.missing %}
+    <section class="card warn">
+      <p><strong>Can't work out the full cost yet.</strong> There's no price for:</p>
+      <ul>{% for m in c.missing %}<li>{{ m }}</li>{% endfor %}</ul>
+      <p class="hint">Log a purchase of each one, using the same name and unit as the recipe.</p>
+    </section>
+  {% endif %}
+
+  <h2>Ingredients for one batch</h2>
+  <section class="card">
+    <ul class="lines">
+      {% for item in c.lines %}
+        <li>
+          <span>{{ item.line.quantity|qty(item.line.unit) }} {{ item.line.ingredient }}
+            <small>{% if item.purchase %}priced from {{ item.purchase.ref }} ({{ item.purchase.bought_on|day }}) · {{ item.purchase.unit_cost_text }}
+                   {% else %}{{ item.problem }}{% endif %}</small></span>
+          <span>{{ item.cost_pence|money if item.cost_pence is not none else '?' }}</span>
+        </li>
+      {% endfor %}
+      {% if c.batch_pence is not none %}
+        <li class="total"><span>Batch total</span><span>{{ c.batch_pence|money }}</span></li>
+      {% endif %}
+    </ul>
+    {% if c.recipe.notes %}<p class="notes">{{ c.recipe.notes }}</p>{% endif %}
+    <a class="button small outline" href="{{ url_for('biz.recipe_form', product_id=product.id) }}">Edit recipe</a>
+  </section>
+
+  {{ history_list(history) }}
+{% endif %}
+<p class="hint centre"><a href="{{ url_for('biz.margins') }}">See this product's margins</a></p>
+{% endblock %}

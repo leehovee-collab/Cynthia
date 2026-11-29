@@ -1,0 +1,44 @@
+{% extends "business/layout.html" %}
+{% block title %}Margins{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Margins</h1>
+  <p class="hint">What each box costs to make and what you keep. Anything under your {{ '%g'|format(target) }}% target is highlighted.</p>
+</section>
+
+{% for row in table %}
+  <section class="card">
+    <div class="order-head">
+      <strong><a href="{{ url_for('biz.recipe_detail', product_id=row.product.id) }}">{{ row.product.name }}</a></strong>
+    </div>
+    {% if not row.costing.complete %}
+      <p class="badges"><span class="badge badge-soon">{{ 'No recipe yet' if not row.costing.recipe else "Can't cost yet" }}</span></p>
+      <p class="hint">{% if row.costing.missing %}No price for: {{ row.costing.missing|join(', ') }}.{% else %}Add the recipe to see the costs.{% endif %}
+        Box prices and packaging are shown below.</p>
+    {% endif %}
+    <table class="bake margins">
+      <thead>
+        <tr><th>Box</th><th>Price</th><th>Cost</th><th>Profit</th><th>Margin</th></tr>
+      </thead>
+      <tbody>
+        {% for box in row.boxes %}
+          <tr class="{{ 'below-target' if box.below_target }}">
+            <td>×{{ box.size }}</td>
+            <td>{{ box.price_pence|money }}</td>
+            <td>{{ box.total_pence|money if box.total_pence is not none else '–' }}
+              <small>{% if box.ingredient_pence is not none %}{{ box.ingredient_pence|money }} food{% else %}food ?{% endif %}
+                + {{ box.packaging_pence|money }} pack</small></td>
+            <td>{{ box.profit_pence|money if box.profit_pence is not none else '–' }}</td>
+            <td><strong>{{ (box.margin|round|int ~ '%') if box.margin is not none else '–' }}</strong></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+{% endfor %}
+
+<p class="hint">Costs use the latest price you paid for each ingredient, plus the packaging on the
+  <a href="{{ url_for('biz.settings') }}">Settings</a> page. Margin is profit as a percentage of the selling price.
+  Selling prices are set in app.py.</p>
+<p class="downloads">Download: <a href="{{ url_for('biz.margins_csv') }}">margins (CSV)</a></p>
+{% endblock %}

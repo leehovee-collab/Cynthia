@@ -13,6 +13,7 @@ import csv
 import io
 import json
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -77,6 +78,33 @@ def env_float(name, default):
 
 
 LOW_STOCK_PERCENT = env_float("LOW_STOCK_PERCENT", 20)
+TARGET_MARGIN_PERCENT = env_float("TARGET_MARGIN_PERCENT", 60)
+
+
+def parse_profit_split(text):
+    """'Reinvest:30,Tax:20,Savings:10,Pay:40' -> ([('Reinvest', 30.0), ...], problem or '')."""
+    pots = []
+    for part in (text or "").split(","):
+        if not part.strip():
+            continue
+        name, _colon, percent = part.rpartition(":")
+        try:
+            value = float(percent.strip().rstrip("%"))
+        except ValueError:
+            return [], f"“{part.strip()}” should look like Name:30."
+        if not name.strip() or value < 0:
+            return [], f"“{part.strip()}” should look like Name:30."
+        pots.append((name.strip(), value))
+    if not pots:
+        return [], ""
+    total = sum(value for _name, value in pots)
+    if abs(total - 100) > 0.01:
+        return [], f"The PROFIT_SPLIT percentages add up to {total:g}%, not 100%."
+    return pots, ""
+
+
+PROFIT_SPLIT_TEXT = os.getenv("PROFIT_SPLIT", "").strip()
+PROFIT_SPLIT, PROFIT_SPLIT_PROBLEM = parse_profit_split(PROFIT_SPLIT_TEXT)
 
 bp = Blueprint("biz", __name__, url_prefix="/admin/business")
 
@@ -150,6 +178,57 @@ CREATE TABLE IF NOT EXISTS stock_movements (
     batch_id    INTEGER,
     entered_at  TEXT NOT NULL
 );
+-- One recipe per product on the menu (product_id matches PRODUCTS in app.py).
+CREATE TABLE IF NOT EXISTS recipes (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id      TEXT NOT NULL UNIQUE,
+    items_per_batch REAL NOT NULL,
+    notes           TEXT NOT NULL DEFAULT '',
+    entered_at      TEXT NOT NULL
+);
+-- The ingredients in a recipe. "ingredient" matches the Product name on
+-- ingredient purchases, so the latest price can be found.
+CREATE TABLE IF NOT EXISTS recipe_ingredients (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_id  INTEGER NOT NULL REFERENCES recipes(id),
+    ingredient TEXT NOT NULL,
+    unit       TEXT NOT NULL,
+    quantity   REAL NOT NULL
+);
+-- Packaging used for one box of each size. cost_pence may be a fraction of a penny.
+CREATE TABLE IF NOT EXISTS packaging (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    box_size   INTEGER NOT NULL,
+    item       TEXT NOT NULL,
+    cost_pence REAL NOT NULL,
+    entered_at TEXT NOT NULL,
+    removed    INTEGER NOT NULL DEFAULT 0
+);
+-- A bake. Ingredients used are in stock_movements (with batch_id), and
+-- the orders it went into are in order_items.batch_id.
+CREATE TABLE IF NOT EXISTS batches (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    baked_on      TEXT NOT NULL,
+    product_id    TEXT NOT NULL,
+    product_name  TEXT NOT NULL,
+    quantity_made REAL NOT NULL,
+    notes         TEXT NOT NULL DEFAULT '',
+    entered_at    TEXT NOT NULL,
+    removed       INTEGER NOT NULL DEFAULT 0
+);
+-- The bakery's own running costs (never website hosting or domain costs).
+CREATE TABLE IF NOT EXISTS other_costs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    cost_on      TEXT NOT NULL,
+    category     TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    amount_pence INTEGER NOT NULL,
+    document_id  INTEGER REFERENCES documents(id),
+    entered_at   TEXT NOT NULL,
+    removed      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_movements_batch ON stock_movements(batch_id);
+CREATE INDEX IF NOT EXISTS idx_recipe_lines ON recipe_ingredients(recipe_id);
 CREATE INDEX IF NOT EXISTS idx_history_record ON edit_history(record_type, record_id);
 CREATE INDEX IF NOT EXISTS idx_movements_purchase ON stock_movements(purchase_id);
 """
@@ -167,6 +246,10 @@ def migrate(db, db_path):
             db.backup(backup)
             backup.close()
     db.executescript(SCHEMA)
+    # Each line of an order can be linked to the batch it came from.
+    item_columns = {row[1] for row in db.execute("PRAGMA table_info(order_items)")}
+    if item_columns and "batch_id" not in item_columns:
+        db.execute("ALTER TABLE order_items ADD COLUMN batch_id INTEGER")
 
 
 @contextmanager
@@ -232,6 +315,11 @@ RECORD_TYPES = {
     "supplier": "Supplier",
     "document": "Document",
     "stock": "Stock movement",
+    "recipe": "Recipe",
+    "packaging": "Packaging",
+    "batch": "Batch",
+    "order": "Order",
+    "cost": "Other cost",
 }
 
 
@@ -279,7 +367,8 @@ class Field:
                  max_len=200, suggestions=None, no_future=False, step="any"):
         self.name = name
         self.label = label
-        self.kind = kind  # text, textarea, date, number, money, select
+        # text, textarea, date, number, money (whole pence), price (pence, fractions allowed), select
+        self.kind = kind
         self.required = required
         self.hint = hint
         self.choices = choices or {}
@@ -295,7 +384,7 @@ class Field:
             if self.required:
                 verb = "choose" if self.kind == "select" else "fill in"
                 return None, f"Please {verb} “{self.label}”."
-            return (None if self.kind in ("number", "money") else ""), None
+            return (None if self.kind in ("number", "money", "price") else ""), None
         if self.kind == "date":
             try:
                 value = date.fromisoformat(raw)
@@ -304,14 +393,18 @@ class Field:
             if self.no_future and value > today():
                 return None, f"“{self.label}” can't be in the future."
             return raw, None
-        if self.kind in ("number", "money"):
+        if self.kind in ("number", "money", "price"):
             try:
                 number = float(raw.replace("£", "").replace(",", ""))
             except ValueError:
                 return None, f"“{self.label}” must be a number."
             if not number > 0 or number > 10_000_000:
                 return None, f"“{self.label}” must be more than 0."
-            return (int(round(number * 100)) if self.kind == "money" else number), None
+            if self.kind == "money":
+                return int(round(number * 100)), None
+            if self.kind == "price":
+                return round(number * 100, 2), None
+            return number, None
         if self.kind == "select":
             if raw not in self.choices:
                 return None, f"Please choose “{self.label}”."
@@ -324,8 +417,8 @@ class Field:
         """The value as a person would read it."""
         if value is None or value == "":
             return ""
-        if self.kind == "money":
-            return f"£{value / 100:,.2f}"
+        if self.kind in ("money", "price"):
+            return pounds_text(value)
         if self.kind == "number":
             return number_text(value)
         if self.kind == "select":
@@ -336,8 +429,8 @@ class Field:
         """The value as it goes back into the box on an edit form."""
         if value is None:
             return ""
-        if self.kind == "money":
-            return f"{value / 100:.2f}"
+        if self.kind in ("money", "price"):
+            return pounds_text(value, symbol=False)
         if self.kind == "number":
             return number_text(value, commas=False)
         return value
@@ -397,6 +490,14 @@ def number_text(value, commas=True):
         return f"{round(value):,}" if commas else str(round(value))
     text = f"{value:,.2f}" if commas else f"{value:.2f}"
     return text.rstrip("0").rstrip(".")
+
+
+def pounds_text(pence, symbol=True):
+    """Pence as pounds: 350 -> '£3.50', 2.5 -> '£0.025' (extra places only when needed)."""
+    text = f"{pence / 100:,.4f}" if symbol else f"{pence / 100:.4f}"
+    whole, decimals = text.split(".")
+    decimals = decimals.rstrip("0").ljust(2, "0")
+    return ("£" if symbol else "") + whole + "." + decimals
 
 
 def plain(value):
@@ -964,6 +1065,1275 @@ def stock_movements_csv():
 
 
 # ----------------------------------------------------------------------------
+# Recipes and costing
+# ----------------------------------------------------------------------------
+
+RECIPE_FIELDS = [
+    Field("items_per_batch", "How many one batch makes", kind="number",
+          hint="Count what goes into boxes: rolls, cookies, or traybake squares."),
+    Field("notes", "Notes", kind="textarea", required=False, max_len=1000,
+          hint="Anything useful, e.g. tin size or oven temperature."),
+]
+
+
+def find_product(product_id):
+    for product in core.products:
+        if product["id"] == product_id:
+            return product
+    abort(404)
+
+
+def ingredient_key(name, unit):
+    return name.strip().lower(), unit
+
+
+def latest_prices():
+    """The most recent purchase of each ingredient, keyed by (name in lower case, unit).
+    Recipes are costed at this price."""
+    latest = {}
+    for p in all_purchases():  # newest first
+        latest.setdefault(ingredient_key(p["product"], p["unit"]), p)
+    return latest
+
+
+def recipe_for(product_id):
+    recipe = db().execute("SELECT * FROM recipes WHERE product_id = ?", (product_id,)).fetchone()
+    lines = []
+    if recipe:
+        lines = db().execute(
+            "SELECT * FROM recipe_ingredients WHERE recipe_id = ? ORDER BY id", (recipe["id"],)
+        ).fetchall()
+    return recipe, lines
+
+
+def cost_recipe(recipe, lines, prices):
+    """Cost of one batch and one item, at the latest purchase prices.
+    "missing" lists ingredients with no purchase to take a price from."""
+    costed, missing, batch_pence = [], [], 0.0
+    units_bought = {}
+    for key in prices:
+        units_bought.setdefault(key[0], []).append(key[1])
+    for line in lines:
+        key = ingredient_key(line["ingredient"], line["unit"])
+        purchase = prices.get(key)
+        cost = line["quantity"] * purchase["unit_cost"] * 100 if purchase else None
+        problem = ""
+        if purchase is None:
+            other_units = units_bought.get(key[0])
+            problem = (f"bought in {' and '.join(other_units)}, not {line['unit']}" if other_units
+                       else "no purchase logged yet")
+            missing.append(f"{line['ingredient']} ({problem})")
+        else:
+            batch_pence += cost
+        costed.append({"line": line, "purchase": purchase, "cost_pence": cost, "problem": problem})
+    items = recipe["items_per_batch"] if recipe else 0
+    complete = bool(recipe and lines and not missing)
+    return {
+        "recipe": recipe,
+        "lines": costed,
+        "missing": missing,
+        "complete": complete,
+        "batch_pence": batch_pence if complete else None,
+        "item_pence": batch_pence / items if complete and items else None,
+    }
+
+
+def packaging_rows(include_removed=False):
+    where = "" if include_removed else " WHERE removed = 0"
+    return db().execute(f"SELECT * FROM packaging{where} ORDER BY box_size, id").fetchall()
+
+
+def packaging_costs():
+    """Packaging cost of one box, for each box size."""
+    costs = {size: 0.0 for size in core.box_sizes}
+    for row in packaging_rows():
+        costs[row["box_size"]] = costs.get(row["box_size"], 0.0) + row["cost_pence"]
+    return costs
+
+
+def margin_table():
+    """Every product and box size: price, costs, profit and margin."""
+    prices = latest_prices()
+    packaging = packaging_costs()
+    table = []
+    for product in core.products:
+        costing = cost_recipe(*recipe_for(product["id"]), prices)
+        boxes = []
+        for size in core.box_sizes:
+            price = round(product["prices"][size] * 100)
+            ingredients = costing["item_pence"] * size if costing["item_pence"] is not None else None
+            pack = packaging.get(size, 0.0)
+            total = ingredients + pack if ingredients is not None else None
+            profit = price - total if total is not None else None
+            margin = profit / price * 100 if profit is not None and price else None
+            boxes.append({
+                "size": size, "price_pence": price, "ingredient_pence": ingredients, "packaging_pence": pack,
+                "total_pence": total, "profit_pence": profit, "margin": margin,
+                "below_target": margin is not None and margin < TARGET_MARGIN_PERCENT,
+            })
+        table.append({"product": product, "costing": costing, "boxes": boxes})
+    return table
+
+
+@bp.get("/recipes")
+def recipes():
+    prices = latest_prices()
+    rows = [{"product": p, "costing": cost_recipe(*recipe_for(p["id"]), prices)} for p in core.products]
+    return render_template("business/recipes.html", rows=rows, kind_labels=core.kind_labels)
+
+
+@bp.get("/recipes/<product_id>")
+def recipe_detail(product_id):
+    product = find_product(product_id)
+    recipe, lines = recipe_for(product_id)
+    return render_template(
+        "business/recipe.html", product=product, costing=cost_recipe(recipe, lines, latest_prices()),
+        history=history_for("recipe", recipe["id"]) if recipe else [], kind_labels=core.kind_labels,
+    )
+
+
+def read_recipe_lines(form):
+    """The ingredient rows from the recipe form. Blank rows are skipped."""
+    lines, errors, seen = [], [], set()
+    names, quantities, units = form.getlist("ingredient"), form.getlist("quantity"), form.getlist("unit")
+    for name, quantity, unit in zip(names, quantities, units):
+        name, quantity = name.strip(), quantity.strip().replace(",", "")
+        if not name and not quantity:
+            continue
+        if not name:
+            errors.append(f"A row has an amount ({quantity}) but no ingredient name.")
+            continue
+        if len(name) > 100:
+            errors.append(f"“{name[:30]}…” is too long for an ingredient name.")
+            continue
+        try:
+            amount = float(quantity)
+        except ValueError:
+            amount = 0
+        if not amount > 0:
+            errors.append(f"Please give an amount for {name}, as a number more than 0.")
+            continue
+        if unit not in UNITS:
+            errors.append(f"Please choose a unit for {name}.")
+            continue
+        key = ingredient_key(name, unit)
+        if key in seen:
+            errors.append(f"{name} is listed twice. Please add the amounts together on one row.")
+            continue
+        seen.add(key)
+        lines.append({"ingredient": name, "unit": unit, "quantity": amount})
+    return lines, errors
+
+
+def line_text(line):
+    return f"{number_text(line['quantity'])} {line['unit']}"
+
+
+@bp.route("/recipes/<product_id>/edit", methods=["GET", "POST"])
+def recipe_form(product_id):
+    product = find_product(product_id)
+    recipe, old_lines = recipe_for(product_id)
+    errors = []
+    if request.method == "POST":
+        values, errors = read_form(RECIPE_FIELDS, request.form)
+        lines, line_errors = read_recipe_lines(request.form)
+        errors += line_errors
+        if not lines and not line_errors:
+            errors.append("Please add at least one ingredient.")
+        if not errors:
+            with transaction(db()):
+                if recipe is None:
+                    recipe_id = insert_record(
+                        "recipes", "recipe", RECIPE_FIELDS, {"product_id": product_id, **values},
+                        {"Product": product["name"], **{l["ingredient"]: line_text(l) for l in lines}},
+                    )
+                else:
+                    recipe_id = recipe["id"]
+                    before = {ingredient_key(l["ingredient"], l["unit"]): l for l in old_lines}
+                    after = {ingredient_key(l["ingredient"], l["unit"]): l for l in lines}
+                    changes = {}
+                    for key in before.keys() | after.keys():
+                        old, new = before.get(key), after.get(key)
+                        old_text, new_text = (line_text(old) if old else ""), (line_text(new) if new else "")
+                        if old_text != new_text or (old and new and old["ingredient"] != new["ingredient"]):
+                            changes[(new or old)["ingredient"]] = [old_text, new_text]
+                    update_record("recipes", "recipe", RECIPE_FIELDS, recipe, values, changes)
+                db().execute("DELETE FROM recipe_ingredients WHERE recipe_id = ?", (recipe_id,))
+                db().executemany(
+                    "INSERT INTO recipe_ingredients (recipe_id, ingredient, unit, quantity) VALUES (?, ?, ?, ?)",
+                    [(recipe_id, l["ingredient"], l["unit"], l["quantity"]) for l in lines],
+                )
+            flash("Recipe saved.")
+            return redirect(url_for("biz.recipe_detail", product_id=product_id))
+        current = request.form
+        rows = [{"ingredient": n, "quantity": q, "unit": u} for n, q, u in
+                zip(request.form.getlist("ingredient"), request.form.getlist("quantity"), request.form.getlist("unit"))]
+    else:
+        current = {f.name: f.form_value(recipe[f.name]) for f in RECIPE_FIELDS} if recipe else {}
+        rows = [{"ingredient": l["ingredient"], "quantity": number_text(l["quantity"], commas=False),
+                 "unit": l["unit"]} for l in old_lines]
+    rows = [r for r in rows if r["ingredient"] or r["quantity"]]
+    rows += [{"ingredient": "", "quantity": "", "unit": ""}] * 3
+    known = sorted({(p["product"], p["unit"]) for p in latest_prices().values()}, key=lambda k: k[0].lower())
+    return render_template(
+        "business/recipe_form.html", product=product, recipe=recipe, fields=RECIPE_FIELDS, values=current,
+        rows=rows, errors=errors, units=UNITS, known=known, kind_labels=core.kind_labels,
+    )
+
+
+@bp.get("/recipes.csv")
+def recipes_csv():
+    prices = latest_prices()
+    out = []
+    for product in core.products:
+        costing = cost_recipe(*recipe_for(product["id"]), prices)
+        recipe = costing["recipe"]
+        for item in costing["lines"]:
+            line, purchase = item["line"], item["purchase"]
+            out.append([
+                product["name"], plain(recipe["items_per_batch"]), line["ingredient"], plain(line["quantity"]),
+                line["unit"], purchase["ref"] if purchase else "", purchase["bought_on"] if purchase else "",
+                f"{purchase['unit_cost']:.5f}" if purchase else "",
+                f"{item['cost_pence'] / 100:.2f}" if item["cost_pence"] is not None else item["problem"],
+            ])
+    return csv_response(
+        "recipes",
+        ["Product", "Makes per batch", "Ingredient", "Quantity per batch", "Unit", "Priced from purchase",
+         "Purchase date", "Cost per unit (£)", "Cost per batch (£)"],
+        out,
+    )
+
+
+# ----------------------------------------------------------------------------
+# Packaging (settings page) and margins
+# ----------------------------------------------------------------------------
+
+PACKAGING_FIELDS = [
+    Field("item", "Item", max_len=100, hint="e.g. Box, Sticker, Card, Ribbon"),
+    Field("cost_pence", "Cost for one box (£)", kind="price",
+          hint="e.g. 0.45. For 200 stickers costing £5, that's 0.025 each."),
+]
+
+
+@bp.get("/settings")
+def settings():
+    rows = packaging_rows()
+    by_size = {size: [r for r in rows if r["box_size"] == size] for size in core.box_sizes}
+    return render_template(
+        "business/settings.html", by_size=by_size, totals=packaging_costs(), fields=PACKAGING_FIELDS,
+        target=TARGET_MARGIN_PERCENT, low_percent=LOW_STOCK_PERCENT, use_soon_days=USE_SOON_DAYS,
+        documents_path=core.documents_path, split=PROFIT_SPLIT, split_problem=PROFIT_SPLIT_PROBLEM,
+    )
+
+
+@bp.post("/settings/packaging/add")
+def packaging_add():
+    size = request.form.get("box_size", type=int)
+    if size not in core.box_sizes:
+        abort(400)
+    values, errors = read_form(PACKAGING_FIELDS, request.form)
+    if errors:
+        flash(" ".join(errors))
+    else:
+        with transaction(db()):
+            insert_record("packaging", "packaging", PACKAGING_FIELDS, {"box_size": size, **values},
+                          {"Box size": f"box of {size}"})
+        flash(f"{values['item']} added to the box of {size}.")
+    return redirect(url_for("biz.settings") + f"#box-{size}")
+
+
+@bp.post("/settings/packaging/<int:item_id>/edit")
+def packaging_edit(item_id):
+    row = db().execute("SELECT * FROM packaging WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        abort(404)
+    values, errors = read_form(PACKAGING_FIELDS, request.form)
+    if errors:
+        flash(" ".join(errors))
+    else:
+        with transaction(db()):
+            changed = update_record("packaging", "packaging", PACKAGING_FIELDS, row, values)
+        flash("Saved." if changed else "Nothing was changed.")
+    return redirect(url_for("biz.settings") + f"#box-{row['box_size']}")
+
+
+@bp.post("/settings/packaging/<int:item_id>/remove")
+def packaging_remove(item_id):
+    row = db().execute("SELECT * FROM packaging WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        abort(404)
+    with transaction(db()):
+        set_removed("packaging", "packaging", item_id, True)
+    flash(f"{row['item']} removed from the box of {row['box_size']}.")
+    return redirect(url_for("biz.settings") + f"#box-{row['box_size']}")
+
+
+@bp.get("/packaging.csv")
+def packaging_csv():
+    return csv_response(
+        "packaging",
+        ["Box size", "Item", "Cost per box (£)", "Entered at", "Removed"],
+        [[r["box_size"], r["item"], f"{r['cost_pence'] / 100:.4f}", r["entered_at"], "Yes" if r["removed"] else ""]
+         for r in packaging_rows(include_removed=True)],
+    )
+
+
+@bp.get("/margins")
+def margins():
+    return render_template("business/margins.html", table=margin_table(), target=TARGET_MARGIN_PERCENT)
+
+
+@bp.get("/margins.csv")
+def margins_csv():
+    def pounds(pence):
+        return "" if pence is None else f"{pence / 100:.2f}"
+
+    out = []
+    for row in margin_table():
+        for box in row["boxes"]:
+            out.append([
+                row["product"]["name"], box["size"], pounds(box["price_pence"]), pounds(box["ingredient_pence"]),
+                pounds(box["packaging_pence"]), pounds(box["total_pence"]), pounds(box["profit_pence"]),
+                "" if box["margin"] is None else f"{box['margin']:.1f}",
+                "Yes" if box["below_target"] else ("" if box["margin"] is not None else "Recipe not costed"),
+            ])
+    return csv_response(
+        "margins",
+        ["Product", "Box size", "Selling price (£)", "Ingredient cost (£)", "Packaging cost (£)",
+         "Total cost (£)", "Profit (£)", "Margin %", f"Below {TARGET_MARGIN_PERCENT:g}% target"],
+        out,
+    )
+
+
+def margin_warnings():
+    below, uncosted = [], []
+    for row in margin_table():
+        if not row["costing"]["complete"]:
+            uncosted.append(row)
+        below += [{"product": row["product"], **box} for box in row["boxes"] if box["below_target"]]
+    return {"below": below, "uncosted": uncosted}
+
+
+# ----------------------------------------------------------------------------
+# Batches (what was baked, from which ingredients)
+# ----------------------------------------------------------------------------
+
+BATCH_FIELDS = [
+    Field("baked_on", "Date baked", kind="date", no_future=True),
+    Field("quantity_made", "How many you made", kind="number",
+          hint="Rolls, cookies, or traybake squares - the same as you count them in boxes."),
+    Field("notes", "Notes", kind="textarea", required=False, max_len=500),
+]
+
+# Orders can be linked to batches baked up to this many days before their collection day.
+BATCH_PICK_DAYS = 14
+
+
+def batch_ref(batch_id):
+    return f"B-{batch_id:03d}"
+
+
+BATCH_QUERY = (
+    "SELECT b.*, "
+    # Cost of the ingredients actually used, at what was paid for each purchase.
+    "COALESCE((SELECT SUM(m.amount * p.total_pence / (p.pack_size * p.packs)) FROM stock_movements m "
+    "  JOIN purchases p ON p.id = m.purchase_id WHERE m.batch_id = b.id), 0) AS cost_pence, "
+    "COALESCE((SELECT SUM(i.box_size * i.quantity) FROM order_items i JOIN orders o ON o.id = i.order_id "
+    "  WHERE i.batch_id = b.id AND o.cancelled = 0), 0) AS assigned "
+    "FROM batches b"
+)
+
+
+def batch_view(row):
+    b = dict(row)
+    b["ref"] = batch_ref(row["id"])
+    b["item_pence"] = row["cost_pence"] / row["quantity_made"] if row["quantity_made"] else None
+    b["over_assigned"] = row["assigned"] > row["quantity_made"] + 1e-6
+    return b
+
+
+def find_batch(batch_id):
+    row = db().execute(BATCH_QUERY + " WHERE b.id = ?", (batch_id,)).fetchone()
+    if row is None:
+        abort(404)
+    return batch_view(row)
+
+
+def batch_ingredients(batch_id):
+    """What each purchase gave to a batch (net of any corrections)."""
+    rows = db().execute(
+        "SELECT m.purchase_id, SUM(m.amount) AS amount FROM stock_movements m "
+        "WHERE m.batch_id = ? GROUP BY m.purchase_id HAVING SUM(m.amount) > 1e-9 ORDER BY MIN(m.id)",
+        (batch_id,),
+    ).fetchall()
+    used = []
+    for row in rows:
+        p = find_purchase(row["purchase_id"])
+        used.append({"purchase": p, "amount": row["amount"], "cost_pence": row["amount"] * p["unit_cost"] * 100})
+    return used
+
+
+def usable_stock(baked_on):
+    """Purchases that could have gone into a bake on that day: bought by then, still in date
+    then, and with some left. Oldest date first, so the oldest stock is used first."""
+    stock = [
+        p for p in all_purchases()
+        if not p["used_up"] and p["bought_on"] <= baked_on and p["expiry_date"] >= baked_on
+    ]
+    return sorted(stock, key=lambda p: (p["expiry_date"], p["bought_on"], p["id"]))
+
+
+def rounded(amount, unit):
+    return round(amount, 2 if unit == "items" else 1)
+
+
+def ingredient_plan(product_id, made, stock):
+    """For each recipe ingredient: how much is needed for this many, and how much to take
+    from each in-date purchase, oldest first."""
+    recipe, lines = recipe_for(product_id)
+    groups = []
+    if recipe and recipe["items_per_batch"]:
+        scale = made / recipe["items_per_batch"]
+        for line in lines:
+            need = rounded(line["quantity"] * scale, line["unit"])
+            key = ingredient_key(line["ingredient"], line["unit"])
+            left, options = need, []
+            for p in stock:
+                if ingredient_key(p["product"], p["unit"]) != key:
+                    continue
+                take = rounded(min(left, p["remaining"]), p["unit"]) if left > 0 else 0
+                options.append({"purchase": p, "amount": take})
+                left -= take
+            groups.append({"ingredient": line["ingredient"], "unit": line["unit"], "need": need,
+                           "short": rounded(left, line["unit"]) if left > 1e-6 else 0, "options": options})
+    return recipe, groups
+
+
+@bp.get("/batches")
+def batches():
+    rows = [batch_view(r) for r in db().execute(BATCH_QUERY + " ORDER BY b.baked_on DESC, b.id DESC LIMIT 200")]
+    return render_template("business/batches.html", batches=rows, kind_labels=core.kind_labels,
+                           products={p["id"]: p for p in core.products})
+
+
+@bp.get("/batches/new")
+def batch_new():
+    """Step 1: what, when and how many."""
+    product_id = request.args.get("product_id", "")
+    values = {"baked_on": today().isoformat(), **request.args.to_dict()}
+    if product_id and "quantity_made" not in request.args:
+        recipe, _lines = recipe_for(product_id)
+        if recipe:
+            values["quantity_made"] = number_text(recipe["items_per_batch"], commas=False)
+    return render_template("business/batch_new.html", products=core.products, fields=BATCH_FIELDS,
+                           values=values, errors=[])
+
+
+@bp.route("/batches/new/ingredients", methods=["GET", "POST"])
+def batch_ingredients_form():
+    """Step 2: which ingredient purchases were used. Saving creates the batch and takes the stock out."""
+    form = request.form if request.method == "POST" else request.args
+    product_id = form.get("product_id", "")
+    product = next((p for p in core.products if p["id"] == product_id), None)
+    values, errors = read_form(BATCH_FIELDS, form)
+    if product is None:
+        errors.insert(0, "Please choose what you baked.")
+    if errors and request.method == "GET":
+        return render_template("business/batch_new.html", products=core.products, fields=BATCH_FIELDS,
+                               values=form, errors=errors)
+    stock = usable_stock(values["baked_on"]) if values.get("baked_on") else []
+    recipe, groups = ingredient_plan(product_id, values["quantity_made"], stock) if not errors else (None, [])
+    entered = {}
+
+    if request.method == "POST":
+        amounts, problems = read_batch_amounts(form, {p["id"]: p for p in stock})
+        errors += problems
+        entered = {key: form.get(key, "") for key in form if key.startswith("use_")}
+        if not amounts and not problems:
+            errors.append("Please enter how much of at least one ingredient you used.")
+        if not errors:
+            with transaction(db()):
+                batch_id = insert_record(
+                    "batches", "batch", BATCH_FIELDS,
+                    {"product_id": product_id, "product_name": product["name"], **values},
+                    {"Product": product["name"]},
+                )
+                for purchase_id, amount in amounts.items():
+                    use_in_batch(batch_id, stock_by_id(stock)[purchase_id], amount)
+            flash(f"Saved as batch {batch_ref(batch_id)}. The ingredients have been taken out of stock.")
+            return redirect(url_for("biz.batch_detail", batch_id=batch_id))
+
+    picker = picker_data(values.get("baked_on") or today().isoformat())
+    for group in groups:  # say why stock of a recipe ingredient can't be used
+        name = group["ingredient"].strip().lower()
+        group["blocked"] = [o for o in picker["others"] if o["product"].strip().lower() == name][:5]
+    return render_template(
+        "business/batch_ingredients.html", product=product, values=values, form=form, recipe=recipe,
+        groups=groups, entered=entered, errors=errors, kind_labels=core.kind_labels,
+        picker=picker, **quick_purchase_context(),
+    )
+
+
+def stock_by_id(stock):
+    return {p["id"]: p for p in stock}
+
+
+def picker_item(p):
+    """What the ingredient search box needs to know about one usable purchase."""
+    return {
+        "id": p["id"], "ref": p["ref"], "product": p["product"], "brand": p["brand"], "unit": p["unit"],
+        "remaining": p["remaining"], "remaining_text": qty_filter(p["remaining"], p["unit"]),
+        "date_text": f"{p['date_label'].lower()} {day_filter(p['expiry_date'])}", "lot": p["lot_code"],
+        "supplier": p["supplier_name"] or "",
+    }
+
+
+def unusable_reason(p, baked_on):
+    if p["used_up"]:
+        return "used up"
+    if p["bought_on"] > baked_on:
+        return f"bought {day_filter(p['bought_on'])}, after the bake"
+    return f"{p['date_label'].lower()} {day_filter(p['expiry_date'])}, out of date for the bake"
+
+
+def picker_data(baked_on):
+    """Everything the ingredient search box searches: purchases usable on the bake day
+    (oldest date first), and the rest with the reason they can't be used."""
+    usable = usable_stock(baked_on)
+    usable_ids = {p["id"] for p in usable}
+    others = [{"ref": p["ref"], "product": p["product"], "brand": p["brand"], "lot": p["lot_code"],
+               "reason": unusable_reason(p, baked_on)}
+              for p in all_purchases() if p["id"] not in usable_ids]
+    return {"baked_on": baked_on, "baked_text": day_filter(baked_on),
+            "usable": [picker_item(p) for p in usable], "others": others}
+
+
+# The boxes on the quick "Log new purchase" form shown on batch pages (notes and receipt
+# reference can be added later from the purchase's own page).
+QUICK_PURCHASE_FIELDS = [f for f in PURCHASE_FIELDS if f.name not in ("notes", "receipt_ref")]
+
+
+def quick_purchase_context():
+    return {"quick_fields": {f.name: f for f in QUICK_PURCHASE_FIELDS}, "quick_suppliers": active_suppliers(),
+            "quick_suggestions": product_suggestions()}
+
+
+@bp.post("/purchases/quick")
+def purchase_quick():
+    """Log a purchase from a batch page without leaving it. Answers in JSON.
+    The purchase is only saved if it can be used for that bake."""
+    form = request.form
+    baked_on = form.get("for_baked_on", "")
+    try:
+        date.fromisoformat(baked_on)
+    except ValueError:
+        return {"ok": False, "errors": ["The bake date is missing. Please reload the page."]}, 400
+    values, errors = read_form(QUICK_PURCHASE_FIELDS, form)
+    supplier_id, new_supplier, problem = choose_supplier(form)
+    if problem:
+        errors.insert(0, problem)
+    if not errors:
+        if values["bought_on"] > baked_on:
+            errors.append(f"It was bought after the bake ({day_filter(baked_on)}), so it can't have gone into it. "
+                          "Log it on the Ingredients page instead.")
+        if values["expiry_date"] < baked_on:
+            errors.append(f"It was out of date on the bake day ({day_filter(baked_on)}), so it can't be used.")
+    if errors:
+        return {"ok": False, "errors": errors}, 400
+    with transaction(db()):
+        if new_supplier:
+            supplier_id = insert_record("suppliers", "supplier", SUPPLIER_FIELDS, {"name": new_supplier})
+        values["supplier_id"] = supplier_id
+        record_id = insert_record("purchases", "purchase", PURCHASE_FIELDS, values,
+                                  {"Supplier": supplier_name(supplier_id), "Logged from": "a batch page"})
+    return {"ok": True, "purchase": picker_item(find_purchase(record_id))}
+
+
+def read_batch_amounts(form, usable):
+    """Amounts typed in against each purchase ("use_<id>"), plus any extra rows. Returns ({id: amount}, errors)."""
+    amounts, errors = {}, []
+    pairs = [(key[4:], value) for key, value in form.items(multi=True) if key.startswith("use_")]
+    searches = form.getlist("extra_search")
+    for index, (raw_id, raw_amount) in enumerate(zip(form.getlist("extra_purchase"), form.getlist("extra_amount"))):
+        typed = searches[index].strip() if index < len(searches) else ""
+        if (raw_amount or "").strip() and not raw_id:
+            what = f"“{typed}”" if typed else "an ingredient"
+            errors.append(f"You entered {raw_amount.strip()} for {what} but didn't pick a purchase from the list. "
+                          "Tap one of the matches, or use “+ Log new purchase”.")
+            continue
+        pairs.append((raw_id, raw_amount))
+    for raw_id, raw_amount in pairs:
+        raw_amount = (raw_amount or "").strip().replace(",", "")
+        if not raw_amount or not raw_id:
+            continue
+        try:
+            purchase_id, amount = int(raw_id), float(raw_amount)
+        except ValueError:
+            errors.append(f"“{raw_amount}” isn't a number.")
+            continue
+        if amount < 0:
+            errors.append("Amounts can't be less than 0.")
+            continue
+        if amount == 0:
+            continue
+        if purchase_id not in usable:
+            errors.append(f"{purchase_ref(purchase_id)} can't be used: it's out of date, used up, "
+                          "or was bought after the bake date.")
+            continue
+        amounts[purchase_id] = amounts.get(purchase_id, 0) + amount
+    for purchase_id, amount in amounts.items():
+        p = usable[purchase_id]
+        if amount > p["remaining"] + 1e-6:
+            errors.append(f"{p['ref']} {p['product']} only has {number_text(p['remaining'])} {p['unit']} left, "
+                          f"not {number_text(amount)}.")
+    return amounts, errors
+
+
+def use_in_batch(batch_id, purchase, amount):
+    """Take stock out of a purchase for a batch, and note it on both records."""
+    reason = f"Used in batch {batch_ref(batch_id)}"
+    cursor = db().execute(
+        "INSERT INTO stock_movements (purchase_id, amount, reason, batch_id, entered_at) VALUES (?, ?, ?, ?, ?)",
+        (purchase["id"], amount, reason, batch_id, stamp()),
+    )
+    amount_text = f"{number_text(amount)} {purchase['unit']}"
+    log_history("purchase", purchase["id"], "stock", {"Taken out": amount_text, "Reason": reason})
+    log_history("stock", cursor.lastrowid, "created",
+                {"Purchase": purchase["ref"], "Taken out": amount_text, "Reason": reason})
+    log_history("batch", batch_id, "ingredient used",
+                {"Ingredient": f"{purchase['ref']} {purchase['product']}", "Amount": amount_text})
+
+
+def batch_orders(batch_id):
+    rows = db().execute(
+        "SELECT o.*, i.product_name, i.box_size, i.quantity, i.id AS item_id FROM order_items i "
+        "JOIN orders o ON o.id = i.order_id WHERE i.batch_id = ? ORDER BY o.week_start, o.id",
+        (batch_id,),
+    ).fetchall()
+    return [{**dict(r), "supplied_on": core.collection_date(date.fromisoformat(r["week_start"])).isoformat()}
+            for r in rows]
+
+
+@bp.get("/batches/<int:batch_id>")
+def batch_detail(batch_id):
+    batch = find_batch(batch_id)
+    stock = usable_stock(batch["baked_on"]) if not batch["removed"] else []
+    return render_template(
+        "business/batch.html", b=batch, used=batch_ingredients(batch_id), orders=batch_orders(batch_id),
+        history=history_for("batch", batch_id), stock=stock, fields=BATCH_FIELDS,
+        kind_labels=core.kind_labels, collection_date=core.collection_date,
+        picker=picker_data(batch["baked_on"]) if not batch["removed"] else None, **quick_purchase_context(),
+    )
+
+
+@bp.route("/batches/<int:batch_id>/edit", methods=["GET", "POST"])
+def batch_edit(batch_id):
+    batch = find_batch(batch_id)
+    fields = BATCH_FIELDS[1:]  # the bake date can't change: it decided which stock was in date
+    errors = []
+    if request.method == "POST":
+        values, errors = read_form(fields, request.form)
+        if not errors:
+            with transaction(db()):
+                changed = update_record("batches", "batch", fields, batch, values)
+            flash("Changes saved." if changed else "Nothing was changed.")
+            return redirect(url_for("biz.batch_detail", batch_id=batch_id))
+        current = request.form
+    else:
+        current = {f.name: f.form_value(batch[f.name]) for f in fields}
+    return render_template("business/batch_edit.html", b=batch, fields=fields, values=current, errors=errors)
+
+
+@bp.post("/batches/<int:batch_id>/add-ingredient")
+def batch_add_ingredient(batch_id):
+    batch = find_batch(batch_id)
+    if batch["removed"]:
+        abort(400)
+    usable = stock_by_id(usable_stock(batch["baked_on"]))
+    amounts, errors = read_batch_amounts(request.form, usable)
+    if errors or not amounts:
+        flash(" ".join(errors) or "Please choose an ingredient and how much.")
+    else:
+        with transaction(db()):
+            for purchase_id, amount in amounts.items():
+                use_in_batch(batch_id, usable[purchase_id], amount)
+        flash("Added, and taken out of stock.")
+    return redirect(url_for("biz.batch_detail", batch_id=batch_id))
+
+
+@bp.post("/batches/<int:batch_id>/void")
+def batch_void(batch_id):
+    """Cancel a batch entered by mistake: its ingredients go back into stock. It stays in the history."""
+    batch = find_batch(batch_id)
+    if batch["removed"]:
+        flash("This batch was already cancelled.")
+    elif batch_orders(batch_id):
+        flash("Orders are linked to this batch. Move them to another batch first.")
+    else:
+        with transaction(db()):
+            reason = f"Batch {batch['ref']} cancelled - put back"
+            for item in batch_ingredients(batch_id):
+                db().execute(
+                    "INSERT INTO stock_movements (purchase_id, amount, reason, batch_id, entered_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (item["purchase"]["id"], -item["amount"], reason, batch_id, stamp()),
+                )
+                log_history("purchase", item["purchase"]["id"], "stock",
+                            {"Put back": f"{number_text(item['amount'])} {item['purchase']['unit']}", "Reason": reason})
+            set_removed("batches", "batch", batch_id, True)
+        flash(f"Batch {batch['ref']} cancelled. Its ingredients are back in stock.")
+    return redirect(url_for("biz.batch_detail", batch_id=batch_id))
+
+
+@bp.get("/batches.csv")
+def batches_csv():
+    rows = [batch_view(r) for r in db().execute(BATCH_QUERY + " ORDER BY b.id")]
+    return csv_response(
+        "batches",
+        ["Batch", "Entered at", "Date baked", "Product", "Quantity made", "Ingredient cost (£)",
+         "Cost per item (£)", "Quantity in orders", "Notes", "Cancelled"],
+        [[b["ref"], b["entered_at"], b["baked_on"], b["product_name"], plain(b["quantity_made"]),
+          f"{b['cost_pence'] / 100:.2f}", f"{b['item_pence'] / 100:.3f}" if b["item_pence"] is not None else "",
+          plain(b["assigned"]), b["notes"], "Yes" if b["removed"] else ""] for b in rows],
+    )
+
+
+@bp.get("/batch-ingredients.csv")
+def batch_ingredients_csv():
+    rows = db().execute(
+        "SELECT b.id AS batch_id, b.baked_on, b.product_name, b.removed, p.id AS purchase_id, p.product, "
+        "p.brand, p.lot_code, p.date_kind, p.expiry_date, p.unit, s.name AS supplier, SUM(m.amount) AS amount "
+        "FROM stock_movements m JOIN batches b ON b.id = m.batch_id JOIN purchases p ON p.id = m.purchase_id "
+        "LEFT JOIN suppliers s ON s.id = p.supplier_id GROUP BY m.batch_id, m.purchase_id ORDER BY b.id, MIN(m.id)"
+    ).fetchall()
+    return csv_response(
+        "batch-ingredients",
+        ["Batch", "Date baked", "Product baked", "Ingredient purchase", "Ingredient", "Brand", "Supplier",
+         "Batch/lot code", "Date type", "Date", "Amount used", "Unit", "Batch cancelled"],
+        [[batch_ref(r["batch_id"]), r["baked_on"], r["product_name"], purchase_ref(r["purchase_id"]), r["product"],
+          r["brand"], r["supplier"] or "", r["lot_code"], DATE_KINDS.get(r["date_kind"], ""), r["expiry_date"],
+          plain(r["amount"]), r["unit"], "Yes" if r["removed"] else ""] for r in rows],
+    )
+
+
+# ----------------------------------------------------------------------------
+# Linking orders to batches (shown on the admin orders page)
+# ----------------------------------------------------------------------------
+
+def order_batch_context(week_start):
+    """Extra things the admin orders page needs to show and pick batches."""
+    supplied = core.collection_date(week_start)
+    earliest = (supplied - timedelta(days=BATCH_PICK_DAYS)).isoformat()
+    rows = db().execute(
+        "SELECT * FROM batches WHERE removed = 0 AND baked_on BETWEEN ? AND ? ORDER BY baked_on DESC, id DESC",
+        (earliest, supplied.isoformat()),
+    ).fetchall()
+    options = {}
+    for row in rows:
+        options.setdefault(row["product_id"], []).append({"id": row["id"], "ref": batch_ref(row["id"]),
+                                                          "baked_on": row["baked_on"]})
+    # Boxes this week not linked to a batch yet, per product.
+    unassigned = db().execute(
+        "SELECT i.product_id, MAX(i.product_name) AS name, SUM(i.quantity) AS boxes FROM order_items i "
+        "JOIN orders o ON o.id = i.order_id WHERE o.week_start = ? AND o.cancelled = 0 AND i.batch_id IS NULL "
+        "GROUP BY i.product_id ORDER BY name",
+        (week_start.isoformat(),),
+    ).fetchall()
+    all_refs = {row["id"]: batch_ref(row["id"]) for row in db().execute("SELECT id FROM batches")}
+    return {"batch_options": options, "batch_refs": all_refs, "unassigned_boxes": unassigned}
+
+
+def admin_week_url(week_start, order_id=None):
+    return url_for("admin", week=week_start) + (f"#order-{order_id}" if order_id else "")
+
+
+def valid_batch_for(product_id, raw_batch_id):
+    """The batch id if it's a real, not-cancelled batch of this product; 0 for 'none'; None if not allowed."""
+    if raw_batch_id in ("", "0", None):
+        return 0
+    try:
+        batch_id = int(raw_batch_id)
+    except ValueError:
+        return None
+    row = db().execute("SELECT product_id, removed FROM batches WHERE id = ?", (batch_id,)).fetchone()
+    if row is None or row["removed"] or row["product_id"] != product_id:
+        return None
+    return batch_id
+
+
+def set_item_batch(item, batch_id):
+    old = batch_ref(item["batch_id"]) if item["batch_id"] else ""
+    new = batch_ref(batch_id) if batch_id else ""
+    if old == new:
+        return False
+    db().execute("UPDATE order_items SET batch_id = ? WHERE id = ?", (batch_id or None, item["id"]))
+    log_history("order", item["order_id"], "edited",
+                {f"Batch for {item['product_name']} (box of {item['box_size']})": [old, new]})
+    return True
+
+
+@bp.post("/order-item/<int:item_id>/batch")
+def order_item_batch(item_id):
+    item = db().execute(
+        "SELECT i.*, o.week_start FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.id = ?", (item_id,)
+    ).fetchone()
+    if item is None:
+        abort(404)
+    batch_id = valid_batch_for(item["product_id"], request.form.get("batch_id"))
+    if batch_id is None:
+        flash("That batch can't be used for this product.")
+    else:
+        with transaction(db()):
+            if set_item_batch(item, batch_id):
+                flash(f"{core.reference(item['order_id'])}: batch saved.")
+    return redirect(admin_week_url(item["week_start"], item["order_id"]))
+
+
+@bp.post("/orders/assign-batch")
+def orders_assign_batch():
+    """Link every not-yet-linked box of one product in a week to one batch."""
+    week = request.form.get("week", "")
+    product_id = request.form.get("product_id", "")
+    batch_id = valid_batch_for(product_id, request.form.get("batch_id"))
+    if not batch_id:
+        flash("Please choose a batch.")
+        return redirect(admin_week_url(week))
+    items = db().execute(
+        "SELECT i.* FROM order_items i JOIN orders o ON o.id = i.order_id "
+        "WHERE o.week_start = ? AND o.cancelled = 0 AND i.batch_id IS NULL AND i.product_id = ?",
+        (week, product_id),
+    ).fetchall()
+    with transaction(db()):
+        for item in items:
+            set_item_batch(item, batch_id)
+    flash(f"{len(items)} order line{'' if len(items) == 1 else 's'} linked to batch {batch_ref(batch_id)}.")
+    return redirect(admin_week_url(week))
+
+
+# ----------------------------------------------------------------------------
+# Traceability
+# ----------------------------------------------------------------------------
+
+def trace(query):
+    """Follow the chain from an ingredient purchase, batch or order reference.
+    Returns None if the reference wasn't understood, or a dict with the purchases,
+    batches and orders in the chain, plus where the search started."""
+    text = query.strip().upper().replace(" ", "")
+    prefix = re.escape(core.reference_prefix.upper())
+    match = re.fullmatch(rf"(ING|B|{prefix})-?0*(\d+)", text)
+    if not match:
+        return None
+    kind, number = match.group(1), int(match.group(2))
+    purchase_ids, batch_ids, order_ids = set(), set(), set()
+
+    if kind == "ING":
+        if not db().execute("SELECT 1 FROM purchases WHERE id = ?", (number,)).fetchone():
+            return {"start": "purchase", "missing": purchase_ref(number)}
+        purchase_ids.add(number)
+        batch_ids = {r[0] for r in db().execute(
+            "SELECT batch_id FROM stock_movements WHERE purchase_id = ? AND batch_id IS NOT NULL "
+            "GROUP BY batch_id HAVING SUM(amount) > 1e-9", (number,))}
+    elif kind == "B":
+        if not db().execute("SELECT 1 FROM batches WHERE id = ?", (number,)).fetchone():
+            return {"start": "batch", "missing": batch_ref(number)}
+        batch_ids.add(number)
+    else:
+        if not db().execute("SELECT 1 FROM orders WHERE id = ?", (number,)).fetchone():
+            return {"start": "order", "missing": core.reference(number)}
+        order_ids.add(number)
+        batch_ids = {r[0] for r in db().execute(
+            "SELECT DISTINCT batch_id FROM order_items WHERE order_id = ? AND batch_id IS NOT NULL", (number,))}
+
+    if kind != "ING":
+        for batch_id in batch_ids:
+            purchase_ids |= {r[0] for r in db().execute(
+                "SELECT purchase_id FROM stock_movements WHERE batch_id = ? GROUP BY purchase_id "
+                "HAVING SUM(amount) > 1e-9", (batch_id,))}
+    if kind in ("ING", "B") and batch_ids:  # an order trace shows just that order
+        marks = ",".join("?" * len(batch_ids))
+        order_ids |= {r[0] for r in db().execute(
+            f"SELECT DISTINCT order_id FROM order_items WHERE batch_id IN ({marks})", list(batch_ids))}
+
+    batches_found = []
+    for batch_id in sorted(batch_ids):
+        b = find_batch(batch_id)
+        b["used"] = [u for u in batch_ingredients(batch_id) if kind != "ING" or u["purchase"]["id"] in purchase_ids]
+        batches_found.append(b)
+    orders_found = []
+    for order_id in sorted(order_ids):
+        order = dict(db().execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone())
+        order["ref"] = core.reference(order_id)
+        order["supplied_on"] = core.collection_date(date.fromisoformat(order["week_start"])).isoformat()
+        order["lines"] = db().execute(
+            "SELECT * FROM order_items WHERE order_id = ? ORDER BY id", (order_id,)).fetchall()
+        orders_found.append(order)
+    return {
+        "start": {"ING": "purchase", "B": "batch"}.get(kind, "order"),
+        "ref": {"ING": purchase_ref, "B": batch_ref}.get(kind, core.reference)(number),
+        "purchases": [find_purchase(pid) for pid in sorted(purchase_ids)],
+        "batches": batches_found,
+        "orders": orders_found,
+    }
+
+
+def trace_matches(query):
+    """For text that isn't a reference: purchases whose lot code, product or brand match, and batches of matching products."""
+    needle = f"%{query.strip()}%"
+    purchases = db().execute(
+        PURCHASE_QUERY + " WHERE p.lot_code LIKE ? OR p.product LIKE ? OR p.brand LIKE ? "
+        "ORDER BY p.bought_on DESC LIMIT 50", (needle, needle, needle),
+    ).fetchall()
+    on_day = today()
+    found_batches = db().execute(
+        BATCH_QUERY + " WHERE b.product_name LIKE ? ORDER BY b.baked_on DESC LIMIT 50", (needle,)
+    ).fetchall()
+    orders = db().execute(
+        "SELECT id, name, week_start FROM orders WHERE name LIKE ? ORDER BY id DESC LIMIT 50", (needle,)
+    ).fetchall()
+    return {
+        "purchases": [purchase_view(r, on_day) for r in purchases],
+        "batches": [batch_view(r) for r in found_batches],
+        "orders": [{"ref": core.reference(r["id"]), "name": r["name"], "week_start": r["week_start"]} for r in orders],
+    }
+
+
+@bp.get("/trace")
+def trace_page():
+    query = request.args.get("q", "").strip()[:100]
+    result = trace(query) if query else None
+    matches = trace_matches(query) if query and result is None else None
+    return render_template("business/trace.html", query=query, result=result, matches=matches,
+                           kind_labels=core.kind_labels, reference_prefix=core.reference_prefix)
+
+
+@bp.get("/trace.csv")
+def trace_csv():
+    query = request.args.get("q", "")
+    result = trace(query)
+    if not result or "missing" in result:
+        abort(404)
+    rows = []
+    by_batch = {}
+    for order in result["orders"]:
+        for item in order["lines"]:
+            if item["batch_id"]:
+                by_batch.setdefault(item["batch_id"], []).append((order, item))
+    for b in result["batches"]:
+        links = by_batch.get(b["id"]) or [(None, None)]
+        for used in b["used"] or [None]:
+            p = used["purchase"] if used else None
+            for order, item in links:
+                rows.append([
+                    p["ref"] if p else "", p["product"] if p else "", p["lot_code"] if p else "",
+                    p["supplier_name"] or "" if p else "", p["expiry_date"] if p else "",
+                    plain(used["amount"]) + " " + p["unit"] if p else "",
+                    b["ref"], b["baked_on"], b["product_name"], "Yes" if b["removed"] else "",
+                    order["ref"] if order else "", order["name"] if order else "",
+                    order["phone"] if order else "",
+                    full_address_text(order) if order else "",
+                    f"{item['quantity']} x box of {item['box_size']}" if item else "",
+                    order["supplied_on"] if order else "",
+                    ("Cancelled" if order["cancelled"] else ("Supplied" if order["collected"] else "Not yet supplied"))
+                    if order else "",
+                ])
+    for order in result["orders"]:  # order lines not linked to a batch yet
+        for item in order["lines"]:
+            if not item["batch_id"]:
+                rows.append(["", "", "", "", "", "", "(no batch linked)", "", item["product_name"], "",
+                             order["ref"], order["name"], order["phone"], full_address_text(order),
+                             f"{item['quantity']} x box of {item['box_size']}", order["supplied_on"],
+                             "Cancelled" if order["cancelled"] else ""])
+    return csv_response(
+        f"trace-{result['ref']}",
+        ["Ingredient purchase", "Ingredient", "Lot code", "Supplier", "Best-before/use-by", "Amount used",
+         "Batch", "Date baked", "Product", "Batch cancelled", "Order", "Customer", "Phone", "Address",
+         "Boxes", "Date supplied", "Status"],
+        rows,
+    )
+
+
+def full_address_text(order):
+    if order.get("method") == "delivery":
+        return f"{order['address1']}, {order['town']}, {order['postcode']}"
+    return "Collection"
+
+
+# ----------------------------------------------------------------------------
+# Other costs
+# ----------------------------------------------------------------------------
+
+COST_CATEGORIES = {
+    "packaging-stock": "Packaging stock",
+    "equipment": "Equipment",
+    "card-fees": "Card fees",
+    "other": "Other",
+}
+
+# Only the bakery's own costs belong here - never the website's.
+NOT_BAKERY_COSTS = re.compile(r"\b(hosting|domain|web ?site)\b", re.IGNORECASE)
+
+COST_FIELDS = [
+    Field("cost_on", "Date", kind="date", no_future=True),
+    Field("category", "Category", kind="select", choices=COST_CATEGORIES),
+    Field("description", "What it was", max_len=200, hint="e.g. 100 kraft boxes, new mixer bowl, SumUp fees for November"),
+    Field("amount_pence", "Amount (£)", kind="money"),
+]
+
+
+def cost_ref(cost_id):
+    return f"C-{cost_id:03d}"
+
+
+def find_cost(cost_id):
+    row = db().execute("SELECT * FROM other_costs WHERE id = ?", (cost_id,)).fetchone()
+    if row is None:
+        abort(404)
+    return row
+
+
+@bp.get("/costs")
+def costs():
+    show_removed = request.args.get("show") == "removed"
+    rows = db().execute(
+        "SELECT * FROM other_costs WHERE removed = ? ORDER BY cost_on DESC, id DESC LIMIT 500", (int(show_removed),)
+    ).fetchall()
+    month_start = today().replace(day=1).isoformat()
+    month_total = sum(r["amount_pence"] for r in rows if r["cost_on"] >= month_start and not r["removed"])
+    return render_template("business/costs.html", costs=rows, categories=COST_CATEGORIES,
+                           month_total=month_total, show_removed=show_removed)
+
+
+@bp.route("/costs/new", methods=["GET", "POST"])
+@bp.route("/costs/<int:cost_id>/edit", methods=["GET", "POST"])
+def cost_form(cost_id=None):
+    row = find_cost(cost_id) if cost_id is not None else None
+    errors = []
+    if request.method == "POST":
+        values, errors = read_form(COST_FIELDS, request.form)
+        if values.get("description") and NOT_BAKERY_COSTS.search(values["description"]):
+            errors.append("Website hosting and domain costs aren't counted here - only the bakery's own costs.")
+        upload = request.files.get("receipt_photo")
+        try:
+            extension = check_upload(upload)
+        except UploadProblem as error:
+            errors.append(str(error))
+            extension = None
+        if not errors:
+            with transaction(db()):
+                if row is None:
+                    record_id = insert_record("other_costs", "cost", COST_FIELDS, values)
+                    changed = True
+                else:
+                    record_id = row["id"]
+                    changed = update_record("other_costs", "cost", COST_FIELDS, row, values)
+                if extension:
+                    doc_id = save_document(upload, extension, f"Receipt - {cost_ref(record_id)} {values['description']}",
+                                           "Receipts and invoices", values["cost_on"])
+                    db().execute("UPDATE other_costs SET document_id = ? WHERE id = ?", (doc_id, record_id))
+                    old = f"DOC-{row['document_id']:03d}" if row and row["document_id"] else ""
+                    log_history("cost", record_id, "edited", {"Receipt photo": [old, f"DOC-{doc_id:03d}"]})
+            flash(f"Saved as {cost_ref(record_id)}." if row is None else
+                  ("Changes saved." if changed or extension else "Nothing was changed."))
+            return redirect(url_for("biz.costs"))
+        current = request.form
+    elif row:
+        current = {f.name: f.form_value(row[f.name]) for f in COST_FIELDS}
+    else:
+        current = {"cost_on": today().isoformat()}
+    return render_template("business/cost_form.html", row=row, fields=COST_FIELDS, values=current, errors=errors,
+                           history=history_for("cost", row["id"]) if row else [])
+
+
+@bp.post("/costs/<int:cost_id>/remove")
+def cost_remove(cost_id):
+    row = find_cost(cost_id)
+    with transaction(db()):
+        set_removed("other_costs", "cost", cost_id, not row["removed"])
+    flash(f"{cost_ref(cost_id)} " + ("restored." if row["removed"] else "removed. It's kept in the history."))
+    return redirect(url_for("biz.costs"))
+
+
+@bp.get("/costs.csv")
+def costs_csv():
+    rows = db().execute("SELECT * FROM other_costs ORDER BY cost_on, id").fetchall()
+    return csv_response(
+        "other-costs",
+        ["Cost ID", "Entered at", "Date", "Category", "Description", "Amount (£)", "Receipt document", "Removed"],
+        [[cost_ref(r["id"]), r["entered_at"], r["cost_on"], COST_CATEGORIES.get(r["category"], r["category"]),
+          r["description"], f"{r['amount_pence'] / 100:.2f}", f"DOC-{r['document_id']:03d}" if r["document_id"] else "",
+          "Yes" if r["removed"] else ""] for r in rows],
+    )
+
+
+# ----------------------------------------------------------------------------
+# Profit report
+# ----------------------------------------------------------------------------
+
+def period_bounds(view, day):
+    """The first and last day of the week (Monday-Sunday) or month containing a day."""
+    if view == "month":
+        start = day.replace(day=1)
+        end = (start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    else:
+        start = day - timedelta(days=day.weekday())
+        end = start + timedelta(days=6)
+    return start, end
+
+
+def supplied_on(order):
+    """The collection or delivery day of an order. Profit counts the order on this day."""
+    return core.collection_date(date.fromisoformat(order["week_start"]))
+
+
+def profit_week(order):
+    """The Monday of the profit week an order counts in."""
+    return period_bounds("week", supplied_on(order))[0]
+
+
+def previous_period(view, start):
+    return period_bounds(view, start - timedelta(days=1))[0]
+
+
+def period_label(view, start, end):
+    if view == "month":
+        return f"{start:%B %Y}"
+    return f"Week of {start.day} {start:%b %Y}"
+
+
+def period_report(view, start, end):
+    """Money in and out for one period.
+
+    Income: paid orders, not cancelled, counted on their collection/delivery day.
+    Ingredients: what batches baked in the period actually used, at what was paid.
+    Packaging and fuel: for every order supplied in the period (not cancelled),
+      packaging at the Settings cost per box, fuel as worked out when ordered.
+    Other costs: logged in the period. Packaging stock is shown but not counted,
+      because packaging is counted as it's used (like ingredients).
+    """
+    first, last = start.isoformat(), end.isoformat()
+    week_from = (start - timedelta(days=6)).isoformat()
+    orders = [
+        o for o in db().execute(
+            "SELECT * FROM orders WHERE cancelled = 0 AND week_start BETWEEN ? AND ?", (week_from, last)
+        ).fetchall()
+        if first <= core.collection_date(date.fromisoformat(o["week_start"])).isoformat() <= last
+    ]
+    income = sum(o["total_pence"] for o in orders if o["paid"])
+    paid_orders = [{"id": o["id"], "ref": core.reference(o["id"]), "name": o["name"], "total": o["total_pence"],
+                    "supplied_on": supplied_on(o).isoformat(), "week_start": o["week_start"]}
+                   for o in orders if o["paid"]]
+    unpaid = sum(o["total_pence"] for o in orders if not o["paid"])
+
+    pack_costs = packaging_costs()
+    packaging = 0.0
+    boxes = 0
+    if orders:
+        marks = ",".join("?" * len(orders))
+        for item in db().execute(
+            f"SELECT box_size, quantity FROM order_items WHERE order_id IN ({marks})", [o["id"] for o in orders]
+        ):
+            packaging += pack_costs.get(item["box_size"], 0) * item["quantity"]
+            boxes += item["quantity"]
+    deliveries = [o for o in orders if o["method"] == "delivery"]
+    fuel = sum(o["fuel_pence"] or 0 for o in deliveries)
+    fuel_missing = sum(1 for o in deliveries if o["fuel_pence"] is None)
+
+    ingredient_sql = (
+        "SELECT COALESCE(SUM(m.amount * p.total_pence / (p.pack_size * p.packs)), 0) FROM stock_movements m "
+        "JOIN purchases p ON p.id = m.purchase_id "
+    )
+    ingredients = db().execute(
+        ingredient_sql + "JOIN batches b ON b.id = m.batch_id WHERE b.baked_on BETWEEN ? AND ?", (first, last)
+    ).fetchone()[0]
+    # Shown for information only: stock taken out by hand (thrown away, etc.), by the day it was recorded.
+    wasted = db().execute(
+        ingredient_sql + "WHERE m.batch_id IS NULL AND substr(m.entered_at, 1, 10) BETWEEN ? AND ?", (first, last)
+    ).fetchone()[0]
+
+    other_rows = db().execute(
+        "SELECT category, SUM(amount_pence) AS total FROM other_costs WHERE removed = 0 AND cost_on BETWEEN ? AND ? "
+        "GROUP BY category", (first, last)
+    ).fetchall()
+    other_by_category = {key: 0 for key in COST_CATEGORIES}
+    for row in other_rows:
+        other_by_category[row["category"]] = row["total"]
+    packaging_stock = other_by_category.pop("packaging-stock", 0)
+    other = sum(other_by_category.values())
+
+    costs_total = ingredients + packaging + fuel + other
+    profit = income - costs_total
+    split = []
+    if PROFIT_SPLIT and profit > 0:
+        split = [{"name": name, "percent": percent, "pence": profit * percent / 100} for name, percent in PROFIT_SPLIT]
+    return {
+        "view": view, "start": start, "end": end, "label": period_label(view, start, end),
+        "orders": len(orders), "boxes": boxes, "income": income, "unpaid": unpaid, "paid_orders": paid_orders,
+        "ingredients": ingredients, "packaging": packaging, "fuel": fuel, "fuel_missing": fuel_missing,
+        "deliveries": len(deliveries), "other": other,
+        "other_by_category": {COST_CATEGORIES[k]: v for k, v in other_by_category.items()},
+        "packaging_stock": packaging_stock, "wasted": wasted, "costs": costs_total, "profit": profit,
+        "margin": profit / income * 100 if income else None, "split": split,
+    }
+
+
+@bp.get("/profit")
+def profit():
+    view = "month" if request.args.get("view") == "month" else "week"
+    try:
+        chosen = date.fromisoformat(request.args.get("start", ""))
+    except ValueError:
+        chosen = today()
+    start, end = period_bounds(view, chosen)
+    report = period_report(view, start, end)
+    recent, cursor = [], period_bounds(view, today())[0]
+    for _ in range(12 if view == "month" else 8):
+        recent.append(period_report(view, *period_bounds(view, cursor)))
+        cursor = previous_period(view, cursor)
+    # Paid orders that count somewhere else, newest first, so it's clear where each one went.
+    counted_here = {o["id"] for o in report["paid_orders"]}
+    elsewhere = []
+    for o in db().execute("SELECT * FROM orders WHERE paid = 1 AND cancelled = 0 ORDER BY id DESC LIMIT 60"):
+        if o["id"] not in counted_here and len(elsewhere) < 10:
+            elsewhere.append({"id": o["id"], "ref": core.reference(o["id"]), "name": o["name"], "total": o["total_pence"],
+                              "supplied_on": supplied_on(o).isoformat(), "week_start": o["week_start"],
+                              "profit_week": profit_week(o).isoformat(),
+                              "later": supplied_on(o) > end})
+    return render_template(
+        "business/profit.html", r=report, view=view, recent=recent, elsewhere=elsewhere,
+        prev_start=previous_period(view, start), next_start=end + timedelta(days=1),
+        is_current=start == period_bounds(view, today())[0],
+        split_problem=PROFIT_SPLIT_PROBLEM, split_set=bool(PROFIT_SPLIT), target=TARGET_MARGIN_PERCENT,
+    )
+
+
+@bp.get("/profit.csv")
+def profit_csv():
+    view = "month" if request.args.get("view") == "month" else "week"
+    reports, cursor = [], period_bounds(view, today())[0]
+    for _ in range(24 if view == "month" else 52):
+        reports.append(period_report(view, *period_bounds(view, cursor)))
+        cursor = previous_period(view, cursor)
+    pots = [name for name, _percent in PROFIT_SPLIT]
+
+    def pounds(pence):
+        return f"{pence / 100:.2f}"
+
+    return csv_response(
+        f"profit-{'monthly' if view == 'month' else 'weekly'}",
+        ["Period", "From", "To", "Orders", "Boxes", "Income from paid orders (£)", "Not yet paid (£)",
+         "Ingredients used (£)", "Packaging used (£)", "Delivery fuel (£)", "Other costs (£)", "Total costs (£)",
+         "Profit (£)", "Margin %", "Packaging stock bought - not counted (£)",
+         "Ingredients thrown away - not counted (£)"] + [f"{name} (£)" for name in pots],
+        [[r["label"], r["start"].isoformat(), r["end"].isoformat(), r["orders"], r["boxes"], pounds(r["income"]),
+          pounds(r["unpaid"]), pounds(r["ingredients"]), pounds(r["packaging"]), pounds(r["fuel"]),
+          pounds(r["other"]), pounds(r["costs"]), pounds(r["profit"]),
+          "" if r["margin"] is None else f"{r['margin']:.1f}", pounds(r["packaging_stock"]), pounds(r["wasted"])]
+         + [pounds(s["pence"]) for s in r["split"]] + ([""] * len(pots) if not r["split"] else [])
+         for r in reports],
+    )
+
+
+# ----------------------------------------------------------------------------
 # Edit history and dashboard
 # ----------------------------------------------------------------------------
 
@@ -975,12 +2345,28 @@ def record_link(record_type, record_id):
         return url_for("biz.supplier_form", supplier_id=record_id), supplier_ref(record_id)
     if record_type == "document":
         return url_for("biz.document_file", doc_id=record_id), f"DOC-{record_id:03d}"
+    if record_type == "recipe":
+        row = db().execute("SELECT product_id FROM recipes WHERE id = ?", (record_id,)).fetchone()
+        if row:
+            name = next((p["name"] for p in core.products if p["id"] == row["product_id"]), row["product_id"])
+            return url_for("biz.recipe_detail", product_id=row["product_id"]), name
+    if record_type == "packaging":
+        row = db().execute("SELECT item, box_size FROM packaging WHERE id = ?", (record_id,)).fetchone()
+        if row:
+            return url_for("biz.settings") + f"#box-{row['box_size']}", f"{row['item']} (box of {row['box_size']})"
+    if record_type == "batch":
+        return url_for("biz.batch_detail", batch_id=record_id), batch_ref(record_id)
+    if record_type == "cost":
+        return url_for("biz.cost_form", cost_id=record_id), cost_ref(record_id)
+    if record_type == "order":
+        return url_for("biz.trace_page", q=core.reference(record_id)), core.reference(record_id)
     return None, f"#{record_id}"
 
 
 @bp.app_context_processor
 def business_template_values():
-    return {"record_link": record_link, "purchase_ref": purchase_ref, "supplier_ref": supplier_ref}
+    return {"record_link": record_link, "purchase_ref": purchase_ref, "supplier_ref": supplier_ref,
+            "batch_ref": batch_ref, "profit_week": profit_week, "supplied_on": supplied_on}
 
 
 @bp.get("/history")
@@ -1003,4 +2389,7 @@ def history_csv():
 @bp.get("/")
 def dashboard():
     return render_template("business/dashboard.html", warnings=stock_warnings(), low_percent=LOW_STOCK_PERCENT,
-                           use_soon_days=USE_SOON_DAYS)
+                           use_soon_days=USE_SOON_DAYS, margins=margin_warnings(), target=TARGET_MARGIN_PERCENT,
+                           this_week=period_report("week", *period_bounds("week", today())),
+                           this_month=period_report("month", *period_bounds("month", today())),
+                           split_problem=PROFIT_SPLIT_PROBLEM)

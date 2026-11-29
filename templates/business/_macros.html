@@ -1,27 +1,27 @@
 {# One box on a form. "values" holds what's in the box now; "suggestions" adds a pick-list. #}
-{% macro field(f, values, suggestions=None) %}
+{% macro field(f, values, suggestions=None, prefix='f-') %}
   {% set value = values.get(f.name, '') %}
-  <label for="f-{{ f.name }}">{{ f.label }}{% if not f.required %} <span class="optional">(optional)</span>{% endif %}</label>
+  <label for="{{ prefix }}{{ f.name }}">{{ f.label }}{% if not f.required %} <span class="optional">(optional)</span>{% endif %}</label>
   {% if f.kind == 'textarea' %}
-    <textarea id="f-{{ f.name }}" name="{{ f.name }}" rows="3" maxlength="{{ f.max_len }}">{{ value }}</textarea>
+    <textarea id="{{ prefix }}{{ f.name }}" name="{{ f.name }}" rows="3" maxlength="{{ f.max_len }}">{{ value }}</textarea>
   {% elif f.kind == 'select' %}
-    <select id="f-{{ f.name }}" name="{{ f.name }}" {{ 'required' if f.required }}>
+    <select id="{{ prefix }}{{ f.name }}" name="{{ f.name }}" {{ 'required' if f.required }}>
       <option value="">Choose…</option>
       {% for key, text in f.choices.items() %}
         <option value="{{ key }}" {{ 'selected' if value == key }}>{{ text }}</option>
       {% endfor %}
     </select>
   {% elif f.kind == 'date' %}
-    <input type="date" id="f-{{ f.name }}" name="{{ f.name }}" value="{{ value }}" {{ 'required' if f.required }}>
-  {% elif f.kind in ('number', 'money') %}
-    <input type="text" inputmode="decimal" id="f-{{ f.name }}" name="{{ f.name }}" value="{{ value }}"
+    <input type="date" id="{{ prefix }}{{ f.name }}" name="{{ f.name }}" value="{{ value }}" {{ 'required' if f.required }}>
+  {% elif f.kind in ('number', 'money', 'price') %}
+    <input type="text" inputmode="decimal" id="{{ prefix }}{{ f.name }}" name="{{ f.name }}" value="{{ value }}"
            {{ 'required' if f.required }} autocomplete="off">
   {% else %}
     {% set options = suggestions or f.suggestions %}
-    <input type="text" id="f-{{ f.name }}" name="{{ f.name }}" value="{{ value }}" maxlength="{{ f.max_len }}"
-           {{ 'required' if f.required }} {% if options %}list="list-{{ f.name }}" autocomplete="off"{% endif %}>
+    <input type="text" id="{{ prefix }}{{ f.name }}" name="{{ f.name }}" value="{{ value }}" maxlength="{{ f.max_len }}"
+           {{ 'required' if f.required }} {% if options %}list="{{ prefix }}list-{{ f.name }}" autocomplete="off"{% endif %}>
     {% if options %}
-      <datalist id="list-{{ f.name }}">{% for option in options %}<option value="{{ option }}">{% endfor %}</datalist>
+      <datalist id="{{ prefix }}list-{{ f.name }}">{% for option in options %}<option value="{{ option }}">{% endfor %}</datalist>
     {% endif %}
   {% endif %}
   {% if f.hint %}<p class="hint">{{ f.hint }}</p>{% endif %}
@@ -72,4 +72,56 @@
 
 {% macro stock_bar(p) %}
   <div class="stock-bar" role="img" aria-label="{{ p.percent_left }}% left"><span style="width: {{ p.percent_left }}%"></span></div>
+{% endmacro %}
+
+{# One "search your ingredients" row on a batch page. The search runs in ingredient-picker.js. #}
+{% macro picker_row(search='', purchase_id='', amount='') %}
+  <div class="picker-row">
+    <div class="picker-search-wrap">
+      <input type="search" class="picker-search" name="extra_search" value="{{ search }}" autocomplete="off"
+             placeholder="Type to search, e.g. flour" aria-label="Search your ingredient purchases">
+      <input type="hidden" class="picker-id" name="extra_purchase" value="{{ purchase_id }}">
+      <div class="picker-results" hidden></div>
+    </div>
+    <p class="picker-chosen hint" hidden></p>
+    <div class="picker-amount">
+      <input type="text" name="extra_amount" inputmode="decimal" placeholder="Amount used" aria-label="Amount used"
+             value="{{ amount }}" autocomplete="off">
+      <span class="picker-unit"></span>
+    </div>
+  </div>
+{% endmacro %}
+
+{# The quick "Log new purchase" form, shown over a batch page. Saved by ingredient-picker.js. #}
+{% macro quick_purchase_dialog(fields, suppliers, suggestions, baked_on) %}
+  <dialog id="quick-purchase" class="sheet" aria-labelledby="quick-title">
+    <form method="post" action="{{ url_for('biz.purchase_quick') }}" id="quick-form" novalidate>
+      <div class="order-head"><h2 id="quick-title">Log new purchase</h2>
+        <button type="button" class="sheet-close" data-close aria-label="Close">&#x2715;</button></div>
+      <p class="hint">It's saved to your ingredients and added to this batch.</p>
+      <div class="card errors" id="quick-errors" role="alert" hidden></div>
+      <input type="hidden" name="for_baked_on" value="{{ baked_on }}">
+      {{ field(fields.product, {}, suggestions.product, 'q-') }}
+      {{ field(fields.bought_on, {'bought_on': baked_on}, None, 'q-') }}
+      <label for="q-supplier">Supplier</label>
+      <select id="q-supplier" name="supplier_id">
+        <option value="">Choose…</option>
+        {% for s in suppliers %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
+      </select>
+      <label for="q-new-supplier">…or a new supplier <span class="optional">(type the name)</span></label>
+      <input type="text" id="q-new-supplier" name="new_supplier" maxlength="100">
+      {{ field(fields.brand, {}, suggestions.brand, 'q-') }}
+      {{ field(fields.pack_size, {}, None, 'q-') }}
+      {{ field(fields.unit, {}, None, 'q-') }}
+      {{ field(fields.packs, {'packs': '1'}, None, 'q-') }}
+      {{ field(fields.total_pence, {}, None, 'q-') }}
+      {{ field(fields.date_kind, {'date_kind': 'best-before'}, None, 'q-') }}
+      {{ field(fields.expiry_date, {}, None, 'q-') }}
+      {{ field(fields.lot_code, {}, None, 'q-') }}
+      {{ field(fields.storage, {}, suggestions.storage, 'q-') }}
+      <p class="hint">You can add a receipt photo later from the purchase's own page.</p>
+      <button type="submit" class="button">Save and add to batch</button>
+      <button type="button" class="button outline" data-close>Cancel</button>
+    </form>
+  </dialog>
 {% endmacro %}

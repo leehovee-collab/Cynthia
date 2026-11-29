@@ -1,0 +1,31 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import field, errors_box, history_list %}
+{% block title %}{{ 'Edit cost' if row else 'Log a cost' }}{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>{{ 'Edit C-' ~ '%03d'|format(row.id) if row else 'Log a cost' }}</h1>
+  {% if row %}<p class="hint">Entered {{ row.entered_at|when }}. Your changes will be kept in the edit history.</p>{% endif %}
+</section>
+{{ errors_box(errors) }}
+<form method="post" enctype="multipart/form-data">
+  <section class="card">
+    {% for f in fields %}{{ field(f, values) }}{% endfor %}
+    <label for="f-receipt-photo">{{ 'Replace receipt photo' if row and row.document_id else 'Receipt photo' }} <span class="optional">(optional)</span></label>
+    <input type="file" id="f-receipt-photo" name="receipt_photo" accept="image/*,.heic,.heif,.pdf">
+    {% if row and row.document_id %}
+      <p class="hint"><a href="{{ url_for('biz.document_file', doc_id=row.document_id) }}" target="_blank" rel="noopener">View the current receipt</a></p>
+    {% endif %}
+    <p class="hint">Only the bakery's own costs. Website hosting and domain costs aren't counted.</p>
+  </section>
+  <button type="submit" class="button">{{ 'Save changes' if row else 'Save cost' }}</button>
+</form>
+<p class="hint centre"><a href="{{ url_for('biz.costs') }}">Cancel</a></p>
+
+{% if row %}
+  {{ history_list(history) }}
+  <form method="post" action="{{ url_for('biz.cost_remove', cost_id=row.id) }}" class="logout"
+        onsubmit="return confirm('{{ 'Restore' if row.removed else 'Remove' }} this cost? It stays in the edit history either way.')">
+    <button type="submit" class="button small {{ 'outline' if row.removed else 'danger outline' }}">{{ 'Restore' if row.removed else 'Remove (entered by mistake)' }}</button>
+  </form>
+{% endif %}
+{% endblock %}

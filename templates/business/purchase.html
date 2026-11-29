@@ -38,6 +38,7 @@
     <a class="button small outline" href="{{ url_for('biz.purchase_form', purchase_id=p.id) }}">Edit</a>
     <a class="button small outline" href="{{ url_for('biz.purchase_form', copy=p.id) }}">Bought again</a>
   </div>
+  <p class="hint centre"><a href="{{ url_for('biz.trace_page', q=p.ref) }}">Trace where this went</a></p>
 </section>
 
 {% if not p.removed %}

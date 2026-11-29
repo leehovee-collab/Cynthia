@@ -358,3 +358,118 @@ section.card.history-entry + section.card.history-entry { border-top: 0; margin-
 .changes s { opacity: 0.6; }
 details summary { cursor: pointer; color: var(--pink); font-weight: 600; margin-top: 14px; }
 input[type="file"] { padding: 10px; background: var(--grey); }
+
+/* Recipes, packaging and margins */
+.recipe-row { display: grid; grid-template-columns: 1fr 84px 76px; gap: 6px; margin-bottom: 6px; }
+.recipe-row input, .recipe-row select { padding: 10px 8px; }
+#add-row { margin-top: 6px; }
+.pack-row { display: grid; grid-template-columns: 1fr 84px auto auto; gap: 6px; margin-bottom: 6px; align-items: stretch; }
+.pack-row input { padding: 9px 8px; }
+.pack-add { grid-template-columns: 1fr 84px auto; padding-top: 8px; border-top: 1px solid var(--grey); }
+.margins { font-size: 0.85rem; }
+.margins td small { display: block; font-size: 0.7rem; opacity: 0.75; line-height: 1.2; }
+.margins td:first-child { font-weight: 700; }
+.below-target td { background: #FCEFF5; color: var(--pink); }
+.below-target td strong { color: var(--pink); }
+.kind-totals + .hint { margin-bottom: 4px; }
+
+/* Batches and traceability */
+.product-picks { display: grid; gap: 8px; margin-bottom: 4px; }
+.product-pick { margin: 0; cursor: pointer; }
+.product-pick input { position: absolute; opacity: 0; width: 0; }
+.product-pick span {
+  display: block;
+  padding: 12px 14px;
+  border: 2px solid var(--grey);
+  border-radius: 12px;
+  font-weight: 600;
+}
+.product-pick input:checked + span { border-color: var(--pink); background: #FCEFF5; color: var(--pink); }
+.product-pick input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 2px; }
+.use-row {
+  display: grid;
+  grid-template-columns: 1fr 84px auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid var(--grey);
+}
+.use-row label { margin: 0; font-weight: 600; }
+.use-row small { display: block; font-weight: 400; font-size: 0.8rem; opacity: 0.8; }
+.use-row input { padding: 10px 8px; }
+.lines .batch-line { padding: 0 0 8px; }
+.batch-pick { display: flex; align-items: center; gap: 8px; width: 100%; }
+.batch-pick label { margin: 0; font-size: 0.8rem; color: var(--gold); }
+.batch-pick select { padding: 6px 8px; font-size: 0.85rem; }
+.assign-row { padding: 8px 0; border-bottom: 1px solid var(--grey); }
+.assign-row p { margin-bottom: 4px; }
+.search .button { margin-top: 8px; }
+.chain { border-left: 4px solid var(--gold); }
+.lines li > span:last-child small { text-align: right; }
+
+/* Costs and profit */
+a.stat { color: inherit; text-decoration: none; }
+.kind-totals .is-loss strong { color: var(--charcoal); }
+.centre-tabs { justify-content: center; margin: 4px 0 12px; }
+.lines .total span:last-child { white-space: nowrap; }
+.lines li > span:last-child { white-space: nowrap; }
+
+/* Ingredient search on batch pages */
+.picker-row { padding: 10px 0; border-top: 1px solid var(--grey); }
+.picker-row:first-child { border-top: 0; padding-top: 0; }
+.picker-row.picker-problem .picker-search { border-color: var(--pink); outline: 2px solid var(--pink); }
+.picker-row.picker-problem::after { content: "Pick the ingredient from the list, or log a new purchase."; display: block; color: var(--pink); font-size: 0.85rem; font-weight: 600; margin-top: 4px; }
+.picker-search-wrap { position: relative; }
+.picker-results {
+  position: absolute;
+  z-index: 10;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 60vh;
+  overflow-y: auto;
+  background: var(--white);
+  border: 1px solid var(--gold);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(74, 69, 69, 0.2);
+}
+.picker-option {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--grey);
+  background: none;
+  color: var(--charcoal);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.picker-option:hover, .picker-option:focus { background: #FCEFF5; }
+.picker-option small { display: block; font-size: 0.8rem; opacity: 0.8; }
+.picker-log { color: var(--pink); font-weight: 700; border-bottom: 0; }
+.picker-empty { padding: 10px 12px; border-bottom: 1px solid var(--grey); }
+.picker-empty p { margin: 0 0 4px; color: var(--pink); font-weight: 600; }
+.picker-empty small { display: block; font-size: 0.8rem; }
+.picker-chosen { margin: 6px 0 0; }
+.picker-amount { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; margin-top: 6px; }
+.picker-unit { min-width: 36px; font-weight: 600; }
+.short { margin-top: 8px; }
+.short .button { margin-top: 6px; }
+dialog.sheet {
+  width: min(560px, 100%);
+  max-height: 92vh;
+  margin: auto auto 0;
+  padding: 18px 16px 24px;
+  border: 0;
+  border-radius: 16px 16px 0 0;
+  background: var(--white);
+  color: var(--charcoal);
+  overflow-y: auto;
+}
+@media (min-width: 600px) { dialog.sheet { margin: auto; border-radius: 16px; } }
+dialog.sheet::backdrop { background: rgba(74, 69, 69, 0.5); }
+dialog.sheet h2 { margin: 0; }
+.sheet-close { border: 0; background: none; font-size: 1.3rem; color: var(--charcoal); cursor: pointer; padding: 4px 8px; }
+dialog.sheet .button.outline { margin-top: 8px; }
+.profit-week { font-size: 0.85rem; color: var(--gold); font-weight: 600; }

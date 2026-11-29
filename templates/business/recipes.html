@@ -1,0 +1,35 @@
+{% extends "business/layout.html" %}
+{% block title %}Recipes{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Recipes</h1>
+  <p class="hint">One recipe for each product. Costs use the latest price you paid for each ingredient.</p>
+</section>
+
+{% for row in rows %}
+  {% set c = row.costing %}
+  <a class="card record" href="{{ url_for('biz.recipe_detail', product_id=row.product.id) }}">
+    <div class="order-head">
+      <strong>{{ row.product.name }}</strong>
+      <span>{{ c.item_pence|money ~ ' each' if c.item_pence is not none else '' }}</span>
+    </div>
+    {% if not c.recipe %}
+      <p class="badges"><span class="badge badge-soon">No recipe yet</span></p>
+      <p class="hint">Tap to add the ingredients.</p>
+    {% else %}
+      <p class="hint">{{ c.lines|length }} ingredient{{ '' if c.lines|length == 1 else 's' }} ·
+        one batch makes {{ c.recipe.items_per_batch|qty }} {{ kind_labels.get(row.product.kind, 'items') }}
+        {% if c.batch_pence is not none %} · {{ c.batch_pence|money }} a batch{% endif %}</p>
+      {% if c.missing %}
+        <p class="badges"><span class="badge badge-soon">Can't cost yet</span></p>
+        <p class="hint">No price for: {{ c.missing|join(', ') }}</p>
+      {% endif %}
+    {% endif %}
+  </a>
+{% endfor %}
+
+<p class="downloads">
+  <a href="{{ url_for('biz.margins') }}">See margins for every box</a> ·
+  Download: <a href="{{ url_for('biz.recipes_csv') }}">recipes (CSV)</a>
+</p>
+{% endblock %}

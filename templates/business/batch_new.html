@@ -1,0 +1,29 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import field, errors_box %}
+{% block title %}Record a bake{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Record a bake</h1>
+  <p class="hint">Step 1 of 2: what you baked. Next you'll check which ingredients you used.</p>
+</section>
+{{ errors_box(errors) }}
+
+<form method="get" action="{{ url_for('biz.batch_ingredients_form') }}">
+  <section class="card">
+    <label>What did you bake?</label>
+    <div class="product-picks">
+      {% for p in products %}
+        <label class="product-pick">
+          <input type="radio" name="product_id" value="{{ p.id }}" {{ 'checked' if values.get('product_id') == p.id }} required>
+          <span>{{ p.name }}</span>
+        </label>
+      {% endfor %}
+    </div>
+    {{ field(fields[0], values) }}
+    {{ field(fields[1], values) }}
+    <p class="hint">If the product has a recipe, the ingredient amounts are worked out from this.</p>
+  </section>
+  <button type="submit" class="button">Next: ingredients</button>
+</form>
+<p class="hint centre"><a href="{{ url_for('biz.batches') }}">Cancel</a></p>
+{% endblock %}

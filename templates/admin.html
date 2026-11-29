@@ -16,6 +16,12 @@
         <span class="badge {{ 'badge-yes' if order.collected else 'badge-no' }}">{{ 'Collected' if order.collected else 'Not collected' }}</span>
       {% endif %}
     </p>
+    {% set counts_in = profit_week(order) %}
+    <p class="profit-week">
+      {% if order.cancelled %}Cancelled, so not counted in profit.
+      {% elif order.paid %}Counts in profit for <a href="{{ url_for('biz.profit', start=counts_in.isoformat()) }}">week of {{ counts_in|nice_date }}</a>
+      {% else %}Will count in profit for <a href="{{ url_for('biz.profit', start=counts_in.isoformat()) }}">week of {{ counts_in|nice_date }}</a> once marked paid
+      {% endif %}</p>
     <p>
       <strong>{{ order.name }}</strong> · <a href="tel:{{ order.phone }}">{{ order.phone }}</a>
       {% if order.email %}<br><a href="mailto:{{ order.email }}">{{ order.email }}</a>{% endif %}
@@ -35,9 +41,28 @@
     <ul class="lines">
       {% for item in items_by_order.get(order.id, []) %}
         <li>
-          <span>{{ item.quantity }} × {{ item.product_name }} <small>box of {{ item.box_size }}</small></span>
+          <span>{{ item.quantity }} × {{ item.product_name }}
+            <small>box of {{ item.box_size }}{% if item.batch_id %} · batch <a href="{{ url_for('biz.batch_detail', batch_id=item.batch_id) }}">{{ batch_refs.get(item.batch_id, '') }}</a>{% endif %}</small></span>
           <span>{{ item.line_pence|money }}</span>
         </li>
+        {% if not order.cancelled %}
+          {% set opts = batch_options.get(item.product_id, []) %}
+          <li class="batch-line">
+            <form method="post" action="{{ url_for('biz.order_item_batch', item_id=item.id) }}" class="batch-pick">
+              <label for="batch-{{ item.id }}">Batch</label>
+              <select id="batch-{{ item.id }}" name="batch_id" onchange="this.form.submit()">
+                <option value="0">Not linked yet</option>
+                {% if item.batch_id and item.batch_id not in opts|map(attribute='id')|list %}
+                  <option value="{{ item.batch_id }}" selected>{{ batch_refs.get(item.batch_id, '') }}</option>
+                {% endif %}
+                {% for b in opts %}
+                  <option value="{{ b.id }}" {{ 'selected' if item.batch_id == b.id }}>{{ b.ref }} · baked {{ b.baked_on|day }}</option>
+                {% endfor %}
+              </select>
+              <noscript><button type="submit" class="button small outline">Save</button></noscript>
+            </form>
+          </li>
+        {% endif %}
       {% endfor %}
       {% if order.delivery_fee_pence %}
         <li><span>Delivery</span><span>{{ order.delivery_fee_pence|money }}</span></li>
@@ -58,7 +83,8 @@
         </form>
       {% endfor %}
     </div>
-    <p class="hint">Ordered {{ order.created_at[:16].replace('T', ' ') }}</p>
+    <p class="hint">Ordered {{ order.created_at[:16].replace('T', ' ') }} ·
+      <a href="{{ url_for('biz.trace_page', q=reference(order.id)) }}">Trace</a></p>
   </section>
 {% endmacro %}
 
@@ -123,6 +149,31 @@
   {% if not telegram_ready %}
     <p class="hint">Telegram isn't set up yet, so nothing will be sent.</p>
   {% endif %}
+</section>
+
+<h2>Link orders to batches</h2>
+<section class="card">
+  {% for u in unassigned_boxes %}
+    {% set opts = batch_options.get(u.product_id, []) %}
+    <form method="post" action="{{ url_for('biz.orders_assign_batch') }}" class="assign-row">
+      <input type="hidden" name="week" value="{{ week_start.isoformat() }}">
+      <input type="hidden" name="product_id" value="{{ u.product_id }}">
+      <p><strong>{{ u.name }}</strong> · {{ u.boxes }} box{{ '' if u.boxes == 1 else 'es' }} not linked</p>
+      {% if opts %}
+        <div class="pack-row pack-add">
+          <select name="batch_id" aria-label="Batch for {{ u.name }}">
+            {% for b in opts %}<option value="{{ b.id }}">{{ b.ref }} · baked {{ b.baked_on|day }}</option>{% endfor %}
+          </select>
+          <button type="submit" class="button small">Link all</button>
+        </div>
+      {% else %}
+        <p class="hint">No batch of this yet. <a href="{{ url_for('biz.batch_new', product_id=u.product_id) }}">Record the bake</a> first.</p>
+      {% endif %}
+    </form>
+  {% else %}
+    <p>{{ 'Every box this week is linked to a batch.' if orders else 'No orders this week.' }}</p>
+  {% endfor %}
+  <p class="hint">Links every box not yet linked. You can change one order on its own below.</p>
 </section>
 
 <h2>Orders ({{ orders|length }})</h2>

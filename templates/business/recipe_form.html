@@ -1,0 +1,72 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import field, errors_box %}
+{% block title %}{{ product.name }} recipe{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>{{ product.name }}</h1>
+  <p>{{ 'Edit the recipe' if recipe else 'Add the recipe' }}</p>
+  {% if recipe %}<p class="hint">Your changes will be kept in the edit history.</p>{% endif %}
+</section>
+{{ errors_box(errors) }}
+
+<form method="post">
+  <section class="card">
+    {{ field(fields[0], values) }}
+  </section>
+
+  <section class="card">
+    <h3>Ingredients for one batch</h3>
+    <p class="hint">Use the same name and unit as on your ingredient purchases (start typing to pick one), so the price can be found.
+      Leave spare rows empty.</p>
+    <div id="recipe-rows">
+      {% for row in rows %}
+        <div class="recipe-row">
+          <input type="text" name="ingredient" value="{{ row.ingredient }}" list="known-ingredients"
+                 placeholder="Ingredient" aria-label="Ingredient" maxlength="100" autocomplete="off">
+          <input type="text" name="quantity" value="{{ row.quantity }}" inputmode="decimal"
+                 placeholder="Amount" aria-label="Amount" autocomplete="off">
+          <select name="unit" aria-label="Unit">
+            <option value="">Unit</option>
+            {% for key in units %}<option value="{{ key }}" {{ 'selected' if row.unit == key }}>{{ key }}</option>{% endfor %}
+          </select>
+        </div>
+      {% endfor %}
+    </div>
+    <button type="button" class="button small outline" id="add-row">+ Another ingredient</button>
+    <datalist id="known-ingredients">
+      {% for name, unit in known %}<option value="{{ name }}" data-unit="{{ unit }}">{{ unit }}</option>{% endfor %}
+    </datalist>
+  </section>
+
+  <section class="card">
+    {{ field(fields[1], values) }}
+  </section>
+
+  <button type="submit" class="button">Save recipe</button>
+</form>
+<p class="hint centre"><a href="{{ url_for('biz.recipe_detail', product_id=product.id) }}">Cancel</a></p>
+
+<script>
+  (function () {
+    var rows = document.getElementById('recipe-rows');
+    // Picking a known ingredient fills in the unit it was bought in.
+    var units = {};
+    document.querySelectorAll('#known-ingredients option').forEach(function (o) {
+      units[o.value.trim().toLowerCase()] = o.dataset.unit;
+    });
+    rows.addEventListener('change', function (e) {
+      if (e.target.name !== 'ingredient') return;
+      var unit = units[e.target.value.trim().toLowerCase()];
+      var select = e.target.parentNode.querySelector('select');
+      if (unit && !select.value) select.value = unit;
+    });
+    document.getElementById('add-row').addEventListener('click', function () {
+      var copy = rows.lastElementChild.cloneNode(true);
+      copy.querySelectorAll('input').forEach(function (i) { i.value = ''; });
+      copy.querySelector('select').value = '';
+      rows.appendChild(copy);
+      copy.querySelector('input').focus();
+    });
+  })();
+</script>
+{% endblock %}

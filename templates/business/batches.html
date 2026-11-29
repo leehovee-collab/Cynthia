@@ -1,0 +1,30 @@
+{% extends "business/layout.html" %}
+{% block title %}Batches{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Batches</h1>
+  <p class="hint">Each time you bake, record a batch. It takes the ingredients out of stock, and orders can be linked to it.</p>
+</section>
+<a class="button" href="{{ url_for('biz.batch_new') }}">+ Record a bake</a>
+
+{% for b in batches %}
+  {% set label = kind_labels.get(products[b.product_id].kind, 'items') if b.product_id in products else 'items' %}
+  <a class="card record {{ 'is-cancelled' if b.removed }}" href="{{ url_for('biz.batch_detail', batch_id=b.id) }}">
+    <div class="order-head"><strong>{{ b.ref }}</strong><span>{{ b.cost_pence|money }}</span></div>
+    <p><strong>{{ b.product_name }}</strong> · {{ b.quantity_made|qty }} {{ label }}</p>
+    <p class="badges">
+      {% if b.removed %}<span class="badge badge-cancelled">Cancelled</span>
+      {% elif b.over_assigned %}<span class="badge badge-warn">More in orders than made</span>
+      {% endif %}
+    </p>
+    <p class="hint">Baked {{ b.baked_on|day }} · {{ b.assigned|qty }} of {{ b.quantity_made|qty }} in orders</p>
+  </a>
+{% else %}
+  <section class="card"><p>No batches yet.</p></section>
+{% endfor %}
+
+<p class="downloads">
+  Download: <a href="{{ url_for('biz.batches_csv') }}">batches (CSV)</a> ·
+  <a href="{{ url_for('biz.batch_ingredients_csv') }}">ingredients used in each batch (CSV)</a>
+</p>
+{% endblock %}

@@ -854,6 +854,7 @@ def admin():
         cap=WEEKLY_BOX_CAP,
         telegram_ready=telegram_configured(),
         **week_summary(get_db(), week_start),
+        **order_batch_context(week_start),
     )
 
 
@@ -901,7 +902,7 @@ def admin_update(order_id, action):
 # Business section (food safety records, costing and profit) - see business.py
 # ----------------------------------------------------------------------------
 
-from business import init_business  # noqa: E402  (needs the helpers above)
+from business import init_business, order_batch_context  # noqa: E402  (needs the helpers above)
 
 init_business(
     app,
@@ -910,6 +911,12 @@ init_business(
     get_db=get_db,
     is_admin=is_admin,
     now_uk=now_uk,
+    products=PRODUCTS,
+    box_sizes=BOX_SIZES,
+    kind_labels=KIND_LABELS,
+    reference=reference,
+    reference_prefix=REFERENCE_PREFIX,
+    collection_date=collection_date,
 )
 
 

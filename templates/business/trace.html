@@ -1,0 +1,118 @@
+{% extends "business/layout.html" %}
+{% block title %}Trace{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Traceability</h1>
+  <p class="hint">Follow the chain: ingredient → batch → orders → customer → date supplied.</p>
+</section>
+
+<form method="get" class="search">
+  <input type="search" name="q" value="{{ query }}" aria-label="Reference"
+         placeholder="e.g. ING-004, B-012, {{ reference_prefix }}-0031, or a lot code">
+  <button type="submit" class="button">Trace</button>
+</form>
+
+{% if not query %}
+  <section class="card">
+    <p>Type an <strong>ingredient purchase</strong> (ING-…), a <strong>batch</strong> (B-…) or an
+      <strong>order</strong> ({{ reference_prefix }}-…) reference.</p>
+    <p class="hint">You can also type a lot code, product name or customer name to find the reference.
+      For a product recall, search the lot code, then trace the purchase to see every customer who had it.</p>
+  </section>
+
+{% elif result and result.missing %}
+  <section class="card errors"><p>There's no {{ result.start }} {{ result.missing }}.</p></section>
+
+{% elif result %}
+  <section class="card ok">
+    <p>Traced from <strong>{{ result.ref }}</strong>:
+      {{ result.purchases|length }} ingredient purchase{{ '' if result.purchases|length == 1 else 's' }},
+      {{ result.batches|length }} batch{{ '' if result.batches|length == 1 else 'es' }},
+      {{ result.orders|length }} order{{ '' if result.orders|length == 1 else 's' }}.</p>
+    <p><a href="{{ url_for('biz.trace_csv', q=query) }}">Download this chain (CSV)</a></p>
+  </section>
+
+  <h2>1. Ingredient purchases</h2>
+  {% for p in result.purchases %}
+    <section class="card chain">
+      <div class="order-head"><strong><a href="{{ url_for('biz.purchase_detail', purchase_id=p.id) }}">{{ p.ref }}</a></strong>
+        <span>{{ p.product }}</span></div>
+      <dl class="details">
+        {% if p.brand %}<dt>Brand</dt><dd>{{ p.brand }}</dd>{% endif %}
+        <dt>Supplier</dt><dd>{{ p.supplier_name }}</dd>
+        <dt>Bought</dt><dd>{{ p.bought_on|day }}</dd>
+        <dt>Lot code</dt><dd>{{ p.lot_code or '–' }}</dd>
+        <dt>{{ p.date_label }}</dt><dd>{{ p.expiry_date|day }}</dd>
+        <dt>Stored</dt><dd>{{ p.storage }}</dd>
+        {% if p.document_id %}<dt>Receipt</dt><dd><a href="{{ url_for('biz.document_file', doc_id=p.document_id) }}" target="_blank" rel="noopener">view</a></dd>{% endif %}
+      </dl>
+    </section>
+  {% else %}
+    <section class="card"><p>No ingredients recorded.</p></section>
+  {% endfor %}
+
+  <h2>2. Batches</h2>
+  {% for b in result.batches %}
+    <section class="card chain {{ 'is-cancelled' if b.removed }}">
+      <div class="order-head"><strong><a href="{{ url_for('biz.batch_detail', batch_id=b.id) }}">{{ b.ref }}</a></strong>
+        <span>{{ b.product_name }}</span></div>
+      <p>Baked {{ b.baked_on|day }} · {{ b.quantity_made|qty }} made{% if b.removed %} · <strong>cancelled</strong>{% endif %}</p>
+      <ul class="changes">
+        {% for u in b.used %}<li>{{ u.amount|qty(u.purchase.unit) }} {{ u.purchase.product }} ({{ u.purchase.ref }})</li>{% endfor %}
+      </ul>
+    </section>
+  {% else %}
+    <section class="card"><p>{{ 'Not used in any batch yet.' if result.start == 'purchase' else 'No batch linked.' }}</p></section>
+  {% endfor %}
+
+  <h2>3. Orders, customers and dates supplied</h2>
+  {% for o in result.orders %}
+    <section class="card chain {{ 'is-cancelled' if o.cancelled }}">
+      <div class="order-head"><strong><a href="{{ url_for('admin', week=o.week_start) }}#order-{{ o.id }}">{{ o.ref }}</a></strong>
+        <span>{{ o.supplied_on|day }}</span></div>
+      <p><strong>{{ o.name }}</strong> · <a href="tel:{{ o.phone }}">{{ o.phone }}</a>
+        {% if o.email %}<br><a href="mailto:{{ o.email }}">{{ o.email }}</a>{% endif %}</p>
+      <p>{% if o.method == 'delivery' %}Delivered to {{ o.address1 }}, {{ o.town }}, {{ o.postcode }}{% else %}Collection{% endif %}
+        · {% if o.cancelled %}<strong>cancelled</strong>{% elif o.collected %}supplied{% else %}not yet supplied{% endif %}</p>
+      <ul class="changes">
+        {% for i in o.lines %}
+          <li>{{ i.quantity }} × {{ i.product_name }} (box of {{ i.box_size }}) ·
+            {% if i.batch_id %}<a href="{{ url_for('biz.batch_detail', batch_id=i.batch_id) }}">{{ batch_ref(i.batch_id) }}</a>{% else %}<em>no batch linked</em>{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% else %}
+    <section class="card"><p>No orders linked yet.</p></section>
+  {% endfor %}
+
+{% elif matches %}
+  {% if not (matches.purchases or matches.batches or matches.orders) %}
+    <section class="card"><p>Nothing found for “{{ query }}”.</p></section>
+  {% endif %}
+  {% if matches.purchases %}
+    <h2>Ingredient purchases</h2>
+    <section class="card"><ul class="link-list">
+      {% for p in matches.purchases %}
+        <li><a href="{{ url_for('biz.trace_page', q=p.ref) }}">{{ p.ref }} · {{ p.product }}{% if p.brand %} ({{ p.brand }}){% endif %}</a>
+          <span>lot {{ p.lot_code or '–' }} · bought {{ p.bought_on|day }} · {{ p.supplier_name }}</span></li>
+      {% endfor %}
+    </ul></section>
+  {% endif %}
+  {% if matches.batches %}
+    <h2>Batches</h2>
+    <section class="card"><ul class="link-list">
+      {% for b in matches.batches %}
+        <li><a href="{{ url_for('biz.trace_page', q=b.ref) }}">{{ b.ref }} · {{ b.product_name }}</a><span>baked {{ b.baked_on|day }}</span></li>
+      {% endfor %}
+    </ul></section>
+  {% endif %}
+  {% if matches.orders %}
+    <h2>Orders</h2>
+    <section class="card"><ul class="link-list">
+      {% for o in matches.orders %}
+        <li><a href="{{ url_for('biz.trace_page', q=o.ref) }}">{{ o.ref }} · {{ o.name }}</a><span>week of {{ o.week_start|day }}</span></li>
+      {% endfor %}
+    </ul></section>
+  {% endif %}
+{% endif %}
+{% endblock %}

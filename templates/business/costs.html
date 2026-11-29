@@ -1,0 +1,28 @@
+{% extends "business/layout.html" %}
+{% block title %}Other costs{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Other costs</h1>
+  <p class="hint">The bakery's running costs that aren't ingredients: packaging stock, equipment, card fees and anything else.</p>
+  {% if not show_removed %}<p class="pill">{{ month_total|money }} so far this month</p>{% endif %}
+</section>
+<a class="button" href="{{ url_for('biz.cost_form') }}">+ Log a cost</a>
+
+<nav class="tabs">
+  <a href="{{ url_for('biz.costs') }}" class="{{ 'is-current' if not show_removed }}">Costs</a>
+  <a href="{{ url_for('biz.costs', show='removed') }}" class="{{ 'is-current' if show_removed }}">Removed</a>
+</nav>
+
+{% for c in costs %}
+  <a class="card record {{ 'is-cancelled' if c.removed }}" href="{{ url_for('biz.cost_form', cost_id=c.id) }}">
+    <div class="order-head"><strong>{{ c.description }}</strong><span>{{ c.amount_pence|money }}</span></div>
+    <p class="hint">{{ categories.get(c.category, c.category) }} · {{ c.cost_on|day }}{{ ' · receipt photo' if c.document_id }}</p>
+  </a>
+{% else %}
+  <section class="card"><p>Nothing here yet.</p></section>
+{% endfor %}
+
+<p class="hint">Packaging stock is listed on the profit report but not taken off profit: packaging is counted box by box as it's used,
+  at the costs on the <a href="{{ url_for('biz.settings') }}">Settings</a> page. Ingredients work the same way.</p>
+<p class="downloads">Download: <a href="{{ url_for('biz.costs_csv') }}">other costs (CSV)</a></p>
+{% endblock %}

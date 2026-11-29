@@ -1,0 +1,86 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import history_list, picker_row, quick_purchase_dialog %}
+{% block title %}{{ b.ref }}{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>{{ b.ref }} · {{ b.product_name }}</h1>
+  <p>Baked {{ b.baked_on|day }}</p>
+  {% if b.removed %}<p class="badges"><span class="badge badge-cancelled">Cancelled</span></p>{% endif %}
+</section>
+
+{% if b.over_assigned %}
+  <section class="card warn"><p><strong>More is linked to orders ({{ b.assigned|qty }}) than this batch made ({{ b.quantity_made|qty }}).</strong>
+    Check the orders below, or edit how many you made.</p></section>
+{% endif %}
+
+<div class="kind-totals">
+  <div><strong>{{ b.quantity_made|qty }}</strong> made</div>
+  <div><strong>{{ b.assigned|qty }}</strong> in orders</div>
+  <div><strong>{{ b.cost_pence|money }}</strong> ingredients</div>
+</div>
+<section class="card">
+  <dl class="details">
+    <dt>Cost each</dt><dd>{{ b.item_pence|money if b.item_pence is not none else '–' }}</dd>
+    {% if b.notes %}<dt>Notes</dt><dd>{{ b.notes }}</dd>{% endif %}
+    <dt>Entered</dt><dd>{{ b.entered_at|when }}</dd>
+  </dl>
+  <div class="actions two">
+    <a class="button small outline" href="{{ url_for('biz.batch_edit', batch_id=b.id) }}">Edit</a>
+    <a class="button small outline" href="{{ url_for('biz.trace_page', q=b.ref) }}">Trace</a>
+  </div>
+</section>
+
+<h2>Ingredients used</h2>
+<section class="card">
+  <ul class="lines">
+    {% for u in used %}
+      {% set p = u.purchase %}
+      <li>
+        <span><a href="{{ url_for('biz.purchase_detail', purchase_id=p.id) }}">{{ p.ref }}</a> {{ p.product }}{% if p.brand %} ({{ p.brand }}){% endif %}
+          <small>{{ p.supplier_name }} · {{ p.date_label|lower }} {{ p.expiry_date|day }}{% if p.lot_code %} · lot {{ p.lot_code }}{% endif %}</small></span>
+        <span>{{ u.amount|qty(p.unit) }}<small>{{ u.cost_pence|money }}</small></span>
+      </li>
+    {% else %}
+      <li><span>{{ 'Put back into stock when the batch was cancelled.' if b.removed else 'None recorded.' }}</span></li>
+    {% endfor %}
+  </ul>
+  {% if not b.removed %}
+    <details>
+      <summary>Forgot an ingredient? Add it</summary>
+      <form method="post" action="{{ url_for('biz.batch_add_ingredient', batch_id=b.id) }}">
+        <div id="picker-rows">{{ picker_row() }}</div>
+        <p class="hint">Type to search. Only stock in date on {{ b.baked_on|day }} can be used.</p>
+        <button type="submit" class="button small">Add to batch</button>
+      </form>
+    </details>
+    <template id="picker-row-template">{{ picker_row() }}</template>
+    {{ quick_purchase_dialog(quick_fields, quick_suppliers, quick_suggestions, b.baked_on) }}
+    <script type="application/json" id="picker-data">{{ picker|tojson }}</script>
+    <script src="{{ url_for('static', filename='ingredient-picker.js') }}"></script>
+  {% endif %}
+</section>
+
+<h2>Orders from this batch ({{ orders|length }})</h2>
+<section class="card">
+  <ul class="lines">
+    {% for o in orders %}
+      <li>
+        <span><a href="{{ url_for('admin', week=o.week_start) }}#order-{{ o.id }}">{{ reference(o.id) }}</a> · {{ o.name }}
+          <small>{{ o.quantity }} × box of {{ o.box_size }} · {{ o.supplied_on|day }}{{ ' · cancelled' if o.cancelled }}</small></span>
+        <span>{{ (o.quantity * o.box_size)|qty }}</span>
+      </li>
+    {% else %}
+      <li><span>None linked yet. Link orders on the <a href="{{ url_for('admin') }}">Orders</a> page.</span></li>
+    {% endfor %}
+  </ul>
+</section>
+
+{{ history_list(history) }}
+
+{% if not b.removed %}
+  <form method="post" action="{{ url_for('biz.batch_void', batch_id=b.id) }}" class="logout"
+        onsubmit="return confirm('Cancel batch {{ b.ref }}? Its ingredients go back into stock. It stays in the edit history.')">
+    <button type="submit" class="button small danger outline">Cancel batch (entered by mistake)</button>
+  </form>
+{% endif %}
+{% endblock %}

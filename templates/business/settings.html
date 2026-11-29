@@ -1,0 +1,50 @@
+{% extends "business/layout.html" %}
+{% block title %}Settings{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Settings</h1>
+</section>
+
+<h2>Packaging for each box</h2>
+<p class="hint">What goes into one box of each size and what it costs. This is added to the cost of every box on the margins page.</p>
+
+{% for size, items in by_size.items() %}
+  <section class="card" id="box-{{ size }}">
+    <div class="order-head"><strong>Box of {{ size }}</strong><span>{{ totals[size]|money }}</span></div>
+    {% for row in items %}
+      <form method="post" action="{{ url_for('biz.packaging_edit', item_id=row.id) }}" class="pack-row">
+        <input type="text" name="item" value="{{ row.item }}" aria-label="Item" maxlength="100" required>
+        <input type="text" name="cost_pence" value="{{ fields[1].form_value(row.cost_pence) }}" inputmode="decimal"
+               aria-label="Cost for one box in pounds" required>
+        <button type="submit" class="button small outline">Save</button>
+        <button type="submit" class="button small danger outline"
+                formaction="{{ url_for('biz.packaging_remove', item_id=row.id) }}" formnovalidate
+                onclick='return confirm({{ ("Remove " ~ row.item ~ " from the box of " ~ size ~ "?")|tojson }})' aria-label="Remove {{ row.item }}">✕</button>
+      </form>
+    {% else %}
+      <p class="hint">Nothing added yet.</p>
+    {% endfor %}
+    <form method="post" action="{{ url_for('biz.packaging_add') }}" class="pack-row pack-add">
+      <input type="hidden" name="box_size" value="{{ size }}">
+      <input type="text" name="item" placeholder="e.g. Box" aria-label="New item" maxlength="100" required>
+      <input type="text" name="cost_pence" placeholder="£ e.g. 0.45" inputmode="decimal" aria-label="Cost for one box in pounds" required>
+      <button type="submit" class="button small">Add</button>
+    </form>
+  </section>
+{% endfor %}
+<p class="hint">For things bought in bulk, divide the price by how many you got: 200 stickers for £5 is 0.025 each.
+  If a box uses two of something, enter the cost of both.</p>
+
+<h2>Other settings</h2>
+<section class="card">
+  <dl class="details">
+    <dt>Target margin</dt><dd>{{ '%g'|format(target) }}%</dd>
+    <dt>Low stock</dt><dd>{{ '%g'|format(low_percent) }}% left</dd>
+    <dt>Use soon</dt><dd>{{ use_soon_days }} days before the date</dd>
+    <dt>Profit split</dt><dd>{% if split %}{% for name, percent in split %}{{ name }} {{ '%g'|format(percent) }}%{{ ', ' if not loop.last }}{% endfor %}{% elif split_problem %}<span class="errors-inline">{{ split_problem }}</span>{% else %}Not set{% endif %}</dd>
+  </dl>
+  <p class="hint">These are changed in the Railway variables (TARGET_MARGIN_PERCENT, LOW_STOCK_PERCENT and PROFIT_SPLIT), then the app restarts by itself.</p>
+</section>
+
+<p class="downloads">Download: <a href="{{ url_for('biz.packaging_csv') }}">packaging (CSV)</a></p>
+{% endblock %}

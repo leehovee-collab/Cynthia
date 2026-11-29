@@ -1,0 +1,84 @@
+{% extends "business/layout.html" %}
+{% from "business/_macros.html" import errors_box, picker_row, quick_purchase_dialog %}
+{% block title %}Record a bake{% endblock %}
+{% block body %}
+{% set label = kind_labels.get(product.kind, 'items') if product else 'items' %}
+<section class="intro">
+  <h1>{{ product.name if product else 'Record a bake' }}</h1>
+  <p>{{ values.quantity_made|qty if values.quantity_made else '' }} {{ label }}, baked {{ values.baked_on|day if values.baked_on }}</p>
+  <p class="hint">Step 2 of 2: check the ingredients ·
+    <a href="{{ url_for('biz.batch_new', product_id=form.get('product_id'), baked_on=form.get('baked_on'), quantity_made=form.get('quantity_made')) }}">change the above</a></p>
+</section>
+{{ errors_box(errors) }}
+
+<form method="post" action="{{ url_for('biz.batch_ingredients_form') }}">
+  <input type="hidden" name="product_id" value="{{ form.get('product_id', '') }}">
+  <input type="hidden" name="baked_on" value="{{ form.get('baked_on', '') }}">
+  <input type="hidden" name="quantity_made" value="{{ form.get('quantity_made', '') }}">
+
+  {% if groups %}
+    <p class="hint">Amounts are worked out from the recipe, taking the oldest in-date stock first.
+      Change any amount to what you really used, or set it to 0.</p>
+    {% for g in groups %}
+      <section class="card">
+        <div class="order-head"><strong>{{ g.ingredient }}</strong><span class="hint">need {{ g.need|qty(g.unit) }}</span></div>
+        {% for o in g.options %}
+          {% set p = o.purchase %}
+          {% set key = 'use_' ~ p.id %}
+          <div class="use-row">
+            <label for="{{ key }}">{{ p.ref }}{% if p.brand %} · {{ p.brand }}{% endif %}
+              <small>{{ p.date_label|lower }} {{ p.expiry_date|day }}{% if p.lot_code %} · lot {{ p.lot_code }}{% endif %} · {{ p.remaining|qty(p.unit) }} left</small></label>
+            <input type="text" inputmode="decimal" id="{{ key }}" name="{{ key }}" autocomplete="off"
+                   value="{{ entered.get(key, (o.amount|qty) if o.amount else '')|replace(',', '') }}" aria-label="Amount of {{ p.ref }} used in {{ g.unit }}">
+            <span>{{ g.unit }}</span>
+          </div>
+        {% endfor %}
+        {% if g.short %}
+          <div class="short">
+            <p class="errors-inline">
+              {% if g.options %}Not enough in-date stock: {{ g.short|qty(g.unit) }} short.
+              {% else %}No {{ g.ingredient|lower }} logged, or it's out of date or used up.{% endif %}</p>
+            {% for b in g.blocked %}<p class="hint">{{ b.ref }} {{ b.product }}: {{ b.reason }}</p>{% endfor %}
+            <button type="button" class="button small outline" data-quick-log
+                    data-product="{{ g.ingredient }}" data-unit="{{ g.unit }}" data-amount="{{ g.short|qty|replace(',', '') }}">+ Log new purchase</button>
+          </div>
+        {% endif %}
+      </section>
+    {% endfor %}
+  {% elif recipe is none %}
+    <section class="card soon">
+      <p>{{ product.name }} has no recipe yet, so add each ingredient below.
+        <a href="{{ url_for('biz.recipe_form', product_id=product.id) }}">Add a recipe</a> to have this filled in for you next time.</p>
+    </section>
+  {% endif %}
+
+  <section class="card">
+    <h3>{{ 'Anything else you used' if groups else 'Ingredients used' }}</h3>
+    <p class="hint">Type to search your ingredient purchases. Only stock that was in date on {{ values.baked_on|day }} can be used;
+      the oldest date comes first. The amount is in the unit it was bought in.</p>
+    {% set searches = form.getlist('extra_search') %}
+    {% set extras = form.getlist('extra_purchase') %}
+    {% set extra_amounts = form.getlist('extra_amount') %}
+    <div id="picker-rows">
+      {% for i in range([extras|length, 1 if groups else 3]|max) %}
+        {{ picker_row(searches[i] if searches[i] is defined else '', extras[i] if extras[i] is defined else '',
+                      extra_amounts[i] if extra_amounts[i] is defined else '') }}
+      {% endfor %}
+    </div>
+    <button type="button" class="button small outline" id="add-row">+ Another ingredient</button>
+  </section>
+
+  <section class="card">
+    <label for="f-notes">Notes <span class="optional">(optional)</span></label>
+    <textarea id="f-notes" name="notes" rows="2" maxlength="500">{{ form.get('notes', '') }}</textarea>
+  </section>
+
+  <button type="submit" class="button">Save batch and take stock out</button>
+</form>
+<p class="hint centre"><a href="{{ url_for('biz.batches') }}">Cancel</a></p>
+
+<template id="picker-row-template">{{ picker_row() }}</template>
+{{ quick_purchase_dialog(quick_fields, quick_suppliers, quick_suggestions, values.baked_on) }}
+<script type="application/json" id="picker-data">{{ picker|tojson }}</script>
+<script src="{{ url_for('static', filename='ingredient-picker.js') }}"></script>
+{% endblock %}

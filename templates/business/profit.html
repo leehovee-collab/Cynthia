@@ -1,0 +1,109 @@
+{% extends "business/layout.html" %}
+{% block title %}Profit{% endblock %}
+{% block body %}
+<section class="intro">
+  <h1>Profit</h1>
+  <nav class="tabs centre-tabs">
+    <a href="{{ url_for('biz.profit') }}" class="{{ 'is-current' if view == 'week' }}">Weekly</a>
+    <a href="{{ url_for('biz.profit', view='month') }}" class="{{ 'is-current' if view == 'month' }}">Monthly</a>
+  </nav>
+  <h2>{{ r.label }}</h2>
+  <p class="hint">{{ r.start|day }} to {{ r.end|day }}</p>
+  <p class="week-nav">
+    <a href="{{ url_for('biz.profit', view=view, start=prev_start.isoformat()) }}">&larr; Previous</a>
+    {% if not is_current %}
+      <a href="{{ url_for('biz.profit', view=view) }}">{{ 'This week' if view == 'week' else 'This month' }}</a>
+      <a href="{{ url_for('biz.profit', view=view, start=next_start.isoformat()) }}">Next &rarr;</a>
+    {% endif %}
+  </p>
+</section>
+
+<div class="kind-totals">
+  <div class="{{ 'is-loss' if r.profit < 0 }}"><strong>{{ r.profit|money }}</strong> {{ 'loss' if r.profit < 0 else 'profit' }}</div>
+  <div><strong>{{ (r.margin|round|int ~ '%') if r.margin is not none else '–' }}</strong> margin</div>
+</div>
+
+<section class="card">
+  <ul class="lines">
+    <li><span><strong>Income</strong><small>{{ r.orders }} order{{ '' if r.orders == 1 else 's' }}, {{ r.boxes }} box{{ '' if r.boxes == 1 else 'es' }} supplied · paid orders only</small></span>
+        <span><strong>{{ r.income|money }}</strong></span></li>
+    <li><span>Ingredients used<small>in batches baked this {{ view }}</small></span><span>−{{ r.ingredients|money }}</span></li>
+    <li><span>Packaging used<small>at the Settings cost per box</small></span><span>−{{ r.packaging|money }}</span></li>
+    <li><span>Delivery fuel<small>{{ r.deliveries }} deliver{{ 'y' if r.deliveries == 1 else 'ies' }}{% if r.fuel_missing %} · {{ r.fuel_missing }} with no fuel cost worked out{% endif %}</small></span>
+        <span>−{{ r.fuel|money }}</span></li>
+    <li><span>Other costs<small>{% for name, pence in r.other_by_category.items() if pence %}{{ name }} {{ pence|money }}{{ ' · ' if not loop.last }}{% else %}none logged{% endfor %}</small></span>
+        <span>−{{ r.other|money }}</span></li>
+    <li class="total"><span>{{ 'Loss' if r.profit < 0 else 'Profit' }}</span><span>{{ r.profit|money }}</span></li>
+  </ul>
+  {% if r.unpaid %}<p class="hint">{{ r.unpaid|money }} from orders not marked paid yet isn't counted as income. Its packaging and fuel are.</p>{% endif %}
+  {% if r.packaging_stock %}<p class="hint">Packaging stock bought: {{ r.packaging_stock|money }}. Not taken off, because packaging is counted as it's used.</p>{% endif %}
+  {% if r.wasted %}<p class="hint">Ingredients thrown away or used outside a batch: {{ r.wasted|money }}. Not taken off.</p>{% endif %}
+  {% if r.margin is not none and r.margin < target %}<p class="errors-inline">Below your {{ '%g'|format(target) }}% target margin.</p>{% endif %}
+</section>
+
+<h2>Paid orders counted here ({{ r.paid_orders|length }})</h2>
+<section class="card">
+  <ul class="lines">
+    {% for o in r.paid_orders %}
+      <li><span><a href="{{ url_for('admin', week=o.week_start) }}#order-{{ o.id }}">{{ o.ref }}</a> · {{ o.name }}
+        <small>collected or delivered {{ o.supplied_on|day }}</small></span><span>{{ o.total|money }}</span></li>
+    {% else %}
+      <li><span>None. Orders count in the {{ view }} of their collection or delivery day, once they're marked paid.</span></li>
+    {% endfor %}
+  </ul>
+</section>
+
+{% if elsewhere %}
+  <h2>Other paid orders</h2>
+  <section class="card">
+    <p class="hint">These count in a different {{ view }}, on their collection or delivery day. Tap the week to see it.</p>
+    <ul class="lines">
+      {% for o in elsewhere %}
+        <li><span><a href="{{ url_for('admin', week=o.week_start) }}#order-{{ o.id }}">{{ o.ref }}</a> · {{ o.name }}
+          <small>{{ o.supplied_on|day }} · counts in <a href="{{ url_for('biz.profit', start=o.profit_week) }}">week of {{ o.profit_week|day }}</a>{{ ' (later)' if o.later }}</small></span>
+          <span>{{ o.total|money }}</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+
+<h2>Profit split</h2>
+<section class="card">
+  {% if split_problem %}
+    <p class="errors-inline">{{ split_problem }}</p>
+    <p class="hint">Fix PROFIT_SPLIT in the Railway variables, e.g. Reinvest:30,Tax:20,Savings:10,Pay:40.</p>
+  {% elif not split_set %}
+    <p>No profit split set up.</p>
+    <p class="hint">Add PROFIT_SPLIT to the Railway variables, e.g. Reinvest:30,Tax:20,Savings:10,Pay:40.</p>
+  {% elif not r.split %}
+    <p>No profit to share out this {{ view }}.</p>
+  {% else %}
+    <ul class="lines">
+      {% for pot in r.split %}
+        <li><span>{{ pot.name }}<small>{{ '%g'|format(pot.percent) }}%</small></span><span><strong>{{ pot.pence|money }}</strong></span></li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+</section>
+
+<h2>{{ 'Last 8 weeks' if view == 'week' else 'Last 12 months' }}</h2>
+<section class="card">
+  <table class="bake">
+    <thead><tr><th>{{ 'Week of' if view == 'week' else 'Month' }}</th><th>Income</th><th>Profit</th><th>Margin</th></tr></thead>
+    <tbody>
+      {% for p in recent %}
+        <tr class="{{ 'below-target' if p.margin is not none and p.margin < target }}">
+          <td><a href="{{ url_for('biz.profit', view=view, start=p.start.isoformat()) }}">{{ p.start.day ~ ' ' ~ p.start.strftime('%b') if view == 'week' else p.start.strftime('%b %Y') }}</a></td>
+          <td>{{ p.income|money }}</td>
+          <td>{{ p.profit|money }}</td>
+          <td>{{ (p.margin|round|int ~ '%') if p.margin is not none else '–' }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<p class="hint">Orders count on their collection or delivery day; cancelled orders are left out. Ingredients count at what you paid for the stock each batch used.</p>
+<p class="downloads">Download: <a href="{{ url_for('biz.profit_csv') }}">weekly profit (CSV)</a> ·
+  <a href="{{ url_for('biz.profit_csv', view='month') }}">monthly profit (CSV)</a></p>
+{% endblock %}
